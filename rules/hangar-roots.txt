@@ -1,0 +1,8 @@
+UIPlus.Hangar.HangarInitializePatch
+UIPlus.Hangar.HangarRefreshPatch
+UIPlus.Hangar.HangarOwnedPatch
+UIPlus.Hangar.HangarHoverPatch
+UIPlus.Hangar.HangarTextInputPatch
+UIPlus.Hangar.HangarWheel/SuppressDuplicateWheel
+UIPlus.Hangar.WeaponDropdownScroll
+UIPlus.Hangar.PylonMarkers/OnAssign

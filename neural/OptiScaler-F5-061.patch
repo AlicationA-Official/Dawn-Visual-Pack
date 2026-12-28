@@ -1,0 +1,791 @@
+diff --git a/OptiScaler/OptiScaler.vcxproj b/OptiScaler/OptiScaler.vcxproj
+index 64e1488..0359084 100644
+--- a/OptiScaler/OptiScaler.vcxproj
++++ b/OptiScaler/OptiScaler.vcxproj
+@@ -724,6 +724,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
+     <ClInclude Include="native\F5LowShaderBytecode.h" />
+     <ClInclude Include="shaders\dlssnr\DlssNr_WatchedLists.h" />
+     <ClInclude Include="native\VirtualUpscalerHold.h" />
++    <ClInclude Include="native\BoscaliStability.h" />
+     <ClInclude Include="native\FpsLog.h" />
+     <ClInclude Include="misc\GpuMemTally.h" />
+     <ClInclude Include="misc\GpuMemory.h" />
+diff --git a/OptiScaler/OptiScaler.vcxproj.filters b/OptiScaler/OptiScaler.vcxproj.filters
+index c1d40db..43f96c8 100644
+--- a/OptiScaler/OptiScaler.vcxproj.filters
++++ b/OptiScaler/OptiScaler.vcxproj.filters
+@@ -557,6 +557,7 @@
+     <ClInclude Include="misc\GpuMemory.h">
+       <Filter>Header Files</Filter>
+     </ClInclude>
++    <ClInclude Include="native\BoscaliStability.h" />
+     <ClInclude Include="native\FpsLog.h">
+       <Filter>Header Files</Filter>
+     </ClInclude>
+diff --git a/OptiScaler/framegen/IFGFeature.cpp b/OptiScaler/framegen/IFGFeature.cpp
+index 4bb86f5..8ded406 100644
+--- a/OptiScaler/framegen/IFGFeature.cpp
++++ b/OptiScaler/framegen/IFGFeature.cpp
+@@ -14,7 +14,7 @@ UINT64 IFGFeature::StartNewFrame()
+     if (_lastDispatchedFrame == 0 || (_frameCount - _lastDispatchedFrame) > 2)
+     {
+         // Nothing dispatches while FG is off, inactive or paused, so this isn't worth a warning then
+-        if (Config::Instance()->IsFGEnabled() && IsActive() && !IsPaused())
++        if (_lastDispatchedFrame != 0 && Config::Instance()->IsFGEnabled() && IsActive() && !IsPaused())
+             LOG_WARN("Frame count jumped too much! _frameCount: {}, _lastDispatchedFrame: {}", _frameCount,
+                      _lastDispatchedFrame);
+         else
+diff --git a/OptiScaler/framegen/xefg/XeFG_Dx12.cpp b/OptiScaler/framegen/xefg/XeFG_Dx12.cpp
+index a68cf35..5e7308b 100644
+--- a/OptiScaler/framegen/xefg/XeFG_Dx12.cpp
++++ b/OptiScaler/framegen/xefg/XeFG_Dx12.cpp
+@@ -333,6 +333,9 @@ bool XeFG_Dx12::DestroySwapchainContext()
+             // New context starts with its defaults, Dispatch sets them again
+             _framesToInterpolate = -1;
+             _uiComposition = false;
++            _hudFormat = {};
++            _hudChangePending = false;
++            _omittedHudFrames = 0;
+ 
+             // Its XeLL context isn't read anymore, unless a parked context (refused before) still links it: then it
+             // goes once the last of those is destroyed (RetryParkedContexts)
+@@ -896,7 +899,7 @@ void XeFG_Dx12::CreateContext(ID3D12Device* device, FG_Constants& fgConstants)
+         LOG_INFO("FG context recreated while active, pausing");
+         State::Instance().fgChanged = true;
+         UpdateTarget();
+-        Deactivate();
++        PauseFor("context-recreated");
+     }
+ }
+ 
+@@ -941,6 +944,12 @@ void XeFG_Dx12::Activate()
+             _isActive = true;
+             _lastDispatchedFrame = 0;
+             _generationOff = false;
++            if (_pausedAtMs > 0)
++            {
++                LOG_INFO("BSV061 XeFG resumed after {:.2f} ms, frame {}, HUD omissions {}",
++                         Util::MillisecondsNow() - _pausedAtMs, _frameCount, _omittedHudFrames);
++                _pausedAtMs = 0;
++            }
+ 
+             // FG back on: Dynamic MFG starts its averages over, keeps what it learned
+             _dynamicCount.Restart();
+@@ -953,11 +962,21 @@ void XeFG_Dx12::Activate()
+ }
+ 
+ void XeFG_Dx12::Deactivate()
++{
++    const auto& state = State::Instance();
++    PauseFor(state.isShuttingDown ? "shutdown" : state.scChanged ? "swapchain" :
++             !Config::Instance()->IsFGEnabled() ? "disabled" : "external-deactivate");
++}
++
++void XeFG_Dx12::PauseFor(const char* reason)
+ {
+     LOG_DEBUG("");
+ 
+     if (_isActive)
+     {
++        const auto start = Util::MillisecondsNow();
++        LOG_INFO("BSV061 XeFG pause requested: reason={} frame={} lastDispatch={} present={} lastInput={}",
++                 reason, _frameCount, _lastDispatchedFrame, _fgFramePresentId, _lastFGFramePresentId);
+         auto fIndex = GetIndex();
+         if (_uiCommandListResetted[fIndex])
+         {
+@@ -993,6 +1012,8 @@ void XeFG_Dx12::Deactivate()
+         // Activate switches frame generation back on
+         _generationOff = false;
+ 
++        if (!_isActive)
++            _pausedAtMs = start;
+         LOG_INFO("SetEnabled: false, result: {} ({})", magic_enum::enum_name(result), (UINT) result);
+     }
+ }
+@@ -1051,11 +1072,13 @@ bool XeFG_Dx12::Dispatch()
+ 
+     auto& state = State::Instance();
+ 
++    const char* toggle = "requested-toggle";
+     if (XeFGProxy::SetUiCompositionState() != nullptr &&
+         Config::Instance()->FGXeFGUIComposition.value_or_default() != _uiComposition && IsUsingHudless(fIndex))
+     {
+         // To prevent XeLL issues
+         LOG_DEBUG("UI Composition state changed {}, skipping rendering for 10 frames", _uiComposition);
++        toggle = "ui-composition";
+         state.WAR_xefgRequestFGToggle = true;
+ 
+         _uiComposition = Config::Instance()->FGXeFGUIComposition.value_or_default();
+@@ -1111,7 +1134,10 @@ bool XeFG_Dx12::Dispatch()
+ 
+             // XeFG 3.x changes the count at the next frame: Dynamic MFG's own changes skip the FG toggle
+             if (!dynamicChange)
++            {
++                toggle = state.WAR_xefgRequestFGToggle ? "count-and-ui" : "interpolation-count";
+                 state.WAR_xefgRequestFGToggle = true;
++            }
+ 
+ #ifndef DONT_USE_XMX
+             ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
+@@ -1136,7 +1162,7 @@ bool XeFG_Dx12::Dispatch()
+ 
+         state.fgChanged = true;
+         UpdateTarget();
+-        Deactivate();
++        PauseFor(toggle);
+     }
+ 
+     if (!_haveHudless.has_value())
+@@ -1158,7 +1184,7 @@ bool XeFG_Dx12::Dispatch()
+             _haveHudless = usingHudless;
+             state.fgChanged = true;
+             UpdateTarget();
+-            Deactivate();
++            PauseFor("legacy-hud-presence");
+ 
+             return false;
+         }
+@@ -1281,7 +1307,7 @@ bool XeFG_Dx12::Dispatch()
+ 
+         state.fgChanged = true;
+         UpdateTarget();
+-        Deactivate();
++        PauseFor("frame-constants-error");
+ 
+         return false;
+     }
+@@ -1296,7 +1322,7 @@ bool XeFG_Dx12::Dispatch()
+ 
+         state.fgChanged = true;
+         UpdateTarget();
+-        Deactivate();
++        PauseFor("present-id-error");
+ 
+         return false;
+     }
+@@ -1347,7 +1373,7 @@ bool XeFG_Dx12::Dispatch()
+ 
+             state.fgChanged = true;
+             UpdateTarget();
+-            Deactivate();
++            PauseFor("backbuffer-tag-error");
+         }
+     }
+ 
+@@ -1600,7 +1626,8 @@ void XeFG_Dx12::EvaluateState(ID3D12Device* device, FG_Constants& fgConstants)
+         else if (state.fgChanged)
+         {
+             LOG_DEBUG("FGChanged");
+-            Deactivate();
++            PauseFor(state.scChanged ? "swapchain" : _hudChangePending ? "hud-format" : "fg-state-change");
++            _hudChangePending = false;
+ 
+             // Pause for 10 frames
+             UpdateTarget();
+@@ -1890,7 +1917,7 @@ bool XeFG_Dx12::Present()
+     if ((_fgFramePresentId - _lastFGFramePresentId) > 3 && IsActive() && !_waitingNewFrameData)
+     {
+         LOG_DEBUG("Pausing FG");
+-        Deactivate();
++        PauseFor("missing-frame-data");
+         _waitingNewFrameData = true;
+         return false;
+     }
+@@ -2061,6 +2088,8 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
+         return false;
+     }
+ 
++    // The re-tag argument aliases the destination. Save this before normalising its validity.
++    const bool dispatchTag = inputResource->validity == FG_ResourceValidity::UntilPresentFromDispatch;
+     auto fResource = &_frameResources[fIndex][type];
+     fResource->type = type;
+     fResource->state = inputResource->state;
+@@ -2174,14 +2203,42 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
+                 ? FG_ResourceValidity::UntilPresent
+                 : FG_ResourceValidity::ValidNow;
+ 
+-        if (type == FG_ResourceType::HudlessColor)
++        // Only the automatic upscaler HUD capture, re-tagged once at dispatch. A transient
++        // format must never be tagged against the previous HUD format. Newer XeFG supports
++        // a present with no optional HUD-less texture. Keep the old policy for other inputs.
++        if (type == FG_ResourceType::HudlessColor && dispatchTag &&
++            State::Instance().activeFgInput == FGInput::Upscaler && Config::Instance()->FGHUDFix.value_or_default() &&
++            !(version < feature_version { 1, 2, 2 }))
++        {
++            const auto format = static_cast<uint32_t>(fResource->GetResource()->GetDesc().Format);
++            const auto previous = _hudFormat.current;
++            const auto action = _hudFormat.Observe(_frameCount, format);
++            if (action != bsv::HudAction::Use)
++            {
++                _noHudless[fIndex] = true;
++                ++_omittedHudFrames;
++                if (action == bsv::HudAction::Reconfigure)
++                {
++                    LOG_INFO("BSV061 XeFG confirmed HUD format {} -> {} after 3 frames", previous, format);
++                    _hudChangePending = true;
++                    State::Instance().fgChanged = true;
++                }
++                else if (_omittedHudFrames <= 4 || _omittedHudFrames % 120 == 0)
++                    LOG_INFO("BSV061 XeFG omitted transient HUD format {} -> {} frame {} total {}",
++                             previous, format, _frameCount, _omittedHudFrames);
++                return false;
++            }
++        }
++        else if (type == FG_ResourceType::HudlessColor)
+         {
+             static DXGI_FORMAT lastFormat[BUFFER_COUNT] = {};
+             auto desc = fResource->GetResource()->GetDesc();
+ 
+             if (lastFormat[fIndex] != DXGI_FORMAT_UNKNOWN && lastFormat[fIndex] != desc.Format)
+             {
++                LOG_INFO("BSV061 XeFG direct HUD format {} -> {}", (UINT) lastFormat[fIndex], (UINT) desc.Format);
+                 std::fill_n(lastFormat, BUFFER_COUNT, desc.Format);
++                _hudChangePending = true;
+                 State::Instance().fgChanged = true;
+                 return false;
+             }
+@@ -2243,9 +2300,10 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
+ 
+         if (result != XEFG_SWAPCHAIN_RESULT_SUCCESS)
+         {
++            LOG_WARN("BSV061 XeFG tag failure type={} result={}", (int) type, (int) result);
+             State::Instance().fgChanged = true;
+             UpdateTarget();
+-            Deactivate();
++            PauseFor("resource-tag-error");
+ 
+             return false;
+         }
+diff --git a/OptiScaler/framegen/xefg/XeFG_Dx12.h b/OptiScaler/framegen/xefg/XeFG_Dx12.h
+index bf74aef..3f345ae 100644
+--- a/OptiScaler/framegen/xefg/XeFG_Dx12.h
++++ b/OptiScaler/framegen/xefg/XeFG_Dx12.h
+@@ -2,6 +2,7 @@
+ 
+ #include <framegen/IFGFeature_Dx12.h>
+ #include "XeFGFrameId.h"
++#include <native/BoscaliStability.h>
+ 
+ #include <proxies/XeLL_Proxy.h>
+ #include <proxies/XeFG_Proxy.h>
+@@ -44,6 +45,11 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
+     bool _infiniteDepth = false;
+     std::optional<bool> _haveHudless = std::nullopt;
+     bool _uiComposition = false;
++    bsv::HudFormat _hudFormat;
++    std::atomic<bool> _hudChangePending { false };
++    uint64_t _omittedHudFrames = 0;
++    double _pausedAtMs = 0;
++    void PauseFor(const char* reason);
+ 
+     std::unique_ptr<DI_Dx12> _depthInvert;
+ 
+diff --git a/OptiScaler/hudfix/Hudfix_Dx12.cpp b/OptiScaler/hudfix/Hudfix_Dx12.cpp
+index 7dcd8e3..337e719 100644
+--- a/OptiScaler/hudfix/Hudfix_Dx12.cpp
++++ b/OptiScaler/hudfix/Hudfix_Dx12.cpp
+@@ -8,6 +8,7 @@
+ #include <framegen/IFGFeature_Dx12.h>
+ #include <resource_tracking/ResTrack_dx12.h>
+ #include <misc/DeferredRelease.h>
++#include <native/BoscaliStability.h>
+ 
+ namespace
+ {
+@@ -114,6 +115,9 @@ void Hudfix_Dx12::ReleaseBuffers()
+     for (int i = 0; i < BUFFER_COUNT; i++)
+     {
+         RemoveCaptureBuffer(&_captureBuffer[i]);
++        RemoveCaptureBuffer(&_spareBuffer[i]);
++        _captureDevice[i] = nullptr;
++        _spareSince[i] = 0;
+ 
+         // Its destructor defers the release of its buffer
+         delete _formatTransfer[i];
+@@ -121,102 +125,98 @@ void Hudfix_Dx12::ReleaseBuffers()
+     }
+ }
+ 
+-bool Hudfix_Dx12::CreateBufferResource(ID3D12Device* InDevice, ResourceInfo* InSource, D3D12_RESOURCE_STATES InState,
+-                                       ID3D12Resource** OutResource)
++// The caller owns _checkMutex. Never share a texture between in-flight frame slots.
++// Like the primary buffer, an alternate is reused only after a full slot rotation.
++// The copy below always refreshes its contents. Both capture paths end in COPY_DEST.
++bool Hudfix_Dx12::PrepareCapture(ID3D12Device* device, ResourceInfo* source, UINT64 frame, UINT64 width, UINT height)
+ {
+-    if (InDevice == nullptr || InSource == nullptr || InSource->buffer == nullptr)
++    if (!device || !source || !source->buffer || !width || !height)
+         return false;
+ 
+-    if (*OutResource != nullptr)
++    const auto slot = frame % BUFFER_COUNT;
++    auto& current = _captureBuffer[slot];
++    auto& spare = _spareBuffer[slot];
++    if (_captureDevice[slot] != device)
+     {
+-        auto bufDesc = (*OutResource)->GetDesc();
+-
+-        if (bufDesc.Width != (UINT64) (InSource->width) || bufDesc.Height != (UINT) (InSource->height) ||
+-            bufDesc.Format != InSource->format)
+-        {
+-            RemoveCaptureBuffer(OutResource);
+-            LOG_WARN("Remove {}x{}, new one: {}x{}", bufDesc.Width, bufDesc.Height, InSource->width, InSource->height);
+-        }
+-        else
+-        {
+-            return true;
+-        }
++        RemoveCaptureBuffer(&current);
++        RemoveCaptureBuffer(&spare);
++        _captureDevice[slot] = device;
+     }
+ 
+-    D3D12_HEAP_PROPERTIES heapProperties;
+-    D3D12_HEAP_FLAGS heapFlags;
+-    HRESULT hr = InSource->buffer->GetHeapProperties(&heapProperties, &heapFlags);
+-
+-    if (hr != S_OK)
+-    {
+-        LOG_ERROR("GetHeapProperties result: {:X}", (UINT64) hr);
+-        return false;
+-    }
++    auto desc = source->buffer->GetDesc();
++    desc.Width = width;
++    desc.Height = height;
++    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
++    const auto matches = [&](ID3D12Resource* texture) {
++        if (!texture)
++            return false;
++        const auto d = texture->GetDesc();
++        return d.Width == desc.Width && d.Height == desc.Height && d.Format == desc.Format &&
++               d.Dimension == desc.Dimension && d.MipLevels == desc.MipLevels &&
++               d.DepthOrArraySize == desc.DepthOrArraySize && d.SampleDesc.Count == desc.SampleDesc.Count &&
++               d.SampleDesc.Quality == desc.SampleDesc.Quality && d.Layout == desc.Layout && d.Flags == desc.Flags;
++    };
++    if (matches(current))
++        return true;
+ 
+-    D3D12_RESOURCE_DESC texDesc = InSource->buffer->GetDesc();
+-    texDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
++    const auto oldDesc = current ? current->GetDesc() : D3D12_RESOURCE_DESC {};
++    const bool sameSize = current && oldDesc.Width == width && oldDesc.Height == height;
++    if (!sameSize || frame < _spareSince[slot])
++        RemoveCaptureBuffer(&spare);
+ 
+-    hr = InDevice->CreateCommittedResource(&heapProperties, D3D12_HEAP_FLAG_NONE, &texDesc, InState, nullptr,
+-                                           IID_PPV_ARGS(OutResource));
++    const auto retain = [&]() {
++        if (!sameSize || oldDesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D)
++            return false;
++        const auto allocation = device->GetResourceAllocationInfo(0, 1, &oldDesc);
++        return bsv::CanRetain(allocation.SizeInBytes, oldDesc.MipLevels, oldDesc.DepthOrArraySize,
++                              oldDesc.SampleDesc.Count);
++    };
+ 
+-    if (hr != S_OK)
++    if (matches(spare) && frame - _spareSince[slot] >= BUFFER_COUNT)
+     {
+-        LOG_ERROR("CreateCommittedResource result: {:X}", (UINT64) hr);
+-        return false;
++        std::swap(current, spare);
++        if (!retain())
++            RemoveCaptureBuffer(&spare);
++        _spareSince[slot] = frame;
++        ++_reuseHits;
++        if (_reuseHits <= 4 || _reuseHits % 120 == 0)
++            LOG_INFO("BSV061 HUD reuse slot={} format={} hits={} allocations={}", slot, (UINT) desc.Format,
++                     _reuseHits, _allocations);
++        return true;
+     }
+ 
+-    LOG_DEBUG("Created new one: {}x{}", texDesc.Width, texDesc.Height);
+-    return true;
+-}
+-
+-bool Hudfix_Dx12::CreateBufferResourceWithSize(ID3D12Device* InDevice, ResourceInfo* InSource,
+-                                               D3D12_RESOURCE_STATES InState, ID3D12Resource** OutResource,
+-                                               UINT InWidth, UINT InHeight)
+-{
+-    if (InDevice == nullptr || InSource == nullptr)
+-        return false;
+-
+-    if (*OutResource != nullptr)
++    D3D12_HEAP_PROPERTIES heap {};
++    HRESULT hr = source->buffer->GetHeapProperties(&heap, nullptr);
++    if (FAILED(hr))
+     {
+-        auto bufDesc = (*OutResource)->GetDesc();
+-
+-        if (bufDesc.Width != (UINT64) InWidth || bufDesc.Height != InHeight || bufDesc.Format != InSource->format)
+-        {
+-            RemoveCaptureBuffer(OutResource);
+-            LOG_WARN("Remove {}x{}, new one: {}x{}", bufDesc.Width, bufDesc.Height, InWidth, InHeight);
+-        }
+-        else
+-        {
+-            return true;
+-        }
++        LOG_ERROR("HUD GetHeapProperties result: {:X}", (UINT) hr);
++        return false;
+     }
+ 
+-    D3D12_HEAP_PROPERTIES heapProperties;
+-    D3D12_HEAP_FLAGS heapFlags;
+-    HRESULT hr = InSource->buffer->GetHeapProperties(&heapProperties, &heapFlags);
+-
+-    if (hr != S_OK)
++    ID3D12Resource* fresh = nullptr;
++    hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST,
++                                         nullptr, IID_PPV_ARGS(&fresh));
++    if (FAILED(hr))
+     {
+-        LOG_ERROR("GetHeapProperties result: {:X}", (UINT64) hr);
++        // A cache must not pin the spare if allocation failed. Do not publish a mismatched texture.
++        RemoveCaptureBuffer(&spare);
++        LOG_ERROR("HUD CreateCommittedResource result: {:X}", (UINT) hr);
+         return false;
+     }
+-
+-    D3D12_RESOURCE_DESC texDesc = InSource->buffer->GetDesc();
+-    texDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+-
+-    texDesc.Width = InWidth;
+-    texDesc.Height = InHeight;
+-
+-    hr = InDevice->CreateCommittedResource(&heapProperties, D3D12_HEAP_FLAG_NONE, &texDesc, InState, nullptr,
+-                                           IID_PPV_ARGS(OutResource));
+-
+-    if (hr != S_OK)
++    RemoveCaptureBuffer(&spare);
++    if (retain())
+     {
+-        LOG_ERROR("CreateCommittedResource result: {:X}", (UINT64) hr);
+-        return false;
++        spare = current;
++        _spareSince[slot] = frame;
+     }
+-
+-    LOG_DEBUG("Created new one: {}x{}", InWidth, InHeight);
++    else
++        RemoveCaptureBuffer(&current);
++    current = fresh;
++    ++_allocations;
++    if (_allocations <= 12 || _allocations % 120 == 0)
++        LOG_INFO("BSV061 HUD allocation slot={} {}x{} format={} -> {} retained={} allocations={} hits={}",
++                 slot, width, height, (UINT) oldDesc.Format, (UINT) desc.Format, spare != nullptr, _allocations,
++                 _reuseHits);
+     return true;
+ }
+ 
+@@ -733,8 +733,7 @@ bool Hudfix_Dx12::CheckForHudless(ID3D12GraphicsCommandList* cmdList, ResourceIn
+         // Make a copy of resource to capture current state
+         if (!resource->extended)
+         {
+-            if (CreateBufferResource(s.currentD3D12Device, resource, D3D12_RESOURCE_STATE_COPY_DEST,
+-                                     &_captureBuffer[fIndex]))
++            if (PrepareCapture(s.currentD3D12Device, resource, upscaleCounter, resource->width, resource->height))
+             {
+                 LOG_DEBUG("Create a copy of resource: {:X}", (size_t) resource->buffer);
+ 
+@@ -758,8 +757,7 @@ bool Hudfix_Dx12::CheckForHudless(ID3D12GraphicsCommandList* cmdList, ResourceIn
+         }
+         else
+         {
+-            if (CreateBufferResourceWithSize(s.currentD3D12Device, resource, D3D12_RESOURCE_STATE_COPY_DEST,
+-                                             &_captureBuffer[fIndex], scWidth, scHeight))
++            if (PrepareCapture(s.currentD3D12Device, resource, upscaleCounter, scWidth, scHeight))
+             {
+                 LOG_DEBUG("Create a copy of resource: {:X}", (size_t) resource->buffer);
+ 
+diff --git a/OptiScaler/hudfix/Hudfix_Dx12.h b/OptiScaler/hudfix/Hudfix_Dx12.h
+index eb4b37a..358e812 100644
+--- a/OptiScaler/hudfix/Hudfix_Dx12.h
++++ b/OptiScaler/hudfix/Hudfix_Dx12.h
+@@ -79,6 +79,10 @@ class Hudfix_Dx12
+ 
+     // Buffer for Format Transfer
+     inline static ID3D12Resource* _captureBuffer[BUFFER_COUNT] = { nullptr, nullptr, nullptr, nullptr };
++    inline static ID3D12Resource* _spareBuffer[BUFFER_COUNT] {};
++    inline static ID3D12Device* _captureDevice[BUFFER_COUNT] {};
++    inline static UINT64 _spareSince[BUFFER_COUNT] {};
++    inline static UINT64 _reuseHits = 0, _allocations = 0;
+ 
+     // used hudless list
+     inline static ankerl::unordered_dense::map<ID3D12Resource*, HudlessInfo> _hudlessList;
+@@ -97,11 +101,7 @@ class Hudfix_Dx12
+ 
+     static void RemoveCaptureBuffer(ID3D12Resource** resource);
+ 
+-    static bool CreateBufferResource(ID3D12Device* InDevice, ResourceInfo* InSource, D3D12_RESOURCE_STATES InState,
+-                                     ID3D12Resource** OutResource);
+-    static bool CreateBufferResourceWithSize(ID3D12Device* InDevice, ResourceInfo* InSource,
+-                                             D3D12_RESOURCE_STATES InState, ID3D12Resource** OutResource, UINT InWidth,
+-                                             UINT InHeight);
++    static bool PrepareCapture(ID3D12Device* device, ResourceInfo* source, UINT64 frame, UINT64 width, UINT height);
+     static void ResourceBarrier(ID3D12GraphicsCommandList* InCommandList, ID3D12Resource* InResource,
+                                 D3D12_RESOURCE_STATES InBeforeState, D3D12_RESOURCE_STATES InAfterState);
+ 
+diff --git a/OptiScaler/native/BoscaliStability.h b/OptiScaler/native/BoscaliStability.h
+new file mode 100644
+index 0000000..8205bdd
+--- /dev/null
++++ b/OptiScaler/native/BoscaliStability.h
+@@ -0,0 +1,99 @@
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdint>
++#include <functional>
++
++namespace bsv
++{
++// The slowest 1% of real game presents. A bounded min-heap keeps the longest intervals.
++// Even a 30 s window at 1000 fps fits. Suppress the low if the retained tail is too short.
++class FrameTimes
++{
++    std::array<double, 512> slow {};
++    size_t used = 0;
++    double previous = 0;
++
++  public:
++    uint64_t count = 0, over50 = 0;
++    double worst = 0;
++
++    void Begin(double now)
++    {
++        previous = now;
++        used = count = over50 = 0;
++        worst = 0;
++    }
++
++    void Present(double now)
++    {
++        const double dt = now - previous;
++        if (!std::isfinite(dt) || dt <= 0)
++            return;
++        previous = now;
++        ++count;
++        over50 += dt > 50.0;
++        worst = (std::max)(worst, dt);
++        const std::greater<double> cmp {};
++        if (used == slow.size())
++        {
++            if (dt <= slow.front())
++                return;
++            std::pop_heap(slow.begin(), slow.end(), cmp);
++            --used;
++        }
++        slow[used++] = dt;
++        std::push_heap(slow.begin(), slow.begin() + used, cmp);
++    }
++
++    double Low() const
++    {
++        const auto n = (count + 99) / 100;
++        if (!n || n > used)
++            return 0;
++        auto sorted = slow;
++        std::sort(sorted.begin(), sorted.begin() + used, std::greater<double>());
++        double total = 0;
++        for (size_t i = 0; i < n; ++i)
++            total += sorted[i];
++        return 1000.0 * n / total;
++    }
++};
++
++enum class HudAction { Use, Omit, Reconfigure };
++struct HudFormat
++{
++    uint32_t current = 0, candidate = 0, streak = 0;
++    uint64_t last = 0;
++
++    // Called at dispatch, once per game frame. Only the optional HUD-less image
++    // may be omitted. Never submit the previous frame's texture as a replacement.
++    HudAction Observe(uint64_t frame, uint32_t format)
++    {
++        if (format == 0 || current == format || current == 0)
++        {
++            if (format)
++                current = format;
++            candidate = streak = 0;
++            return format ? HudAction::Use : HudAction::Omit;
++        }
++        if (candidate != format || frame != last + 1)
++            streak = 0;
++        candidate = format;
++        last = frame;
++        if (++streak < 3)
++            return HudAction::Omit;
++        current = format;
++        candidate = streak = 0;
++        return HudAction::Reconfigure;
++    }
++};
++
++// At most one alternate per frame slot. Keep only small, single-sample 2D surfaces.
++inline bool CanRetain(uint64_t bytes, unsigned mips, unsigned layers, unsigned samples)
++{
++    return bytes && bytes <= 32ull * 1024 * 1024 && mips == 1 && layers == 1 && samples == 1;
++}
++} // namespace bsv
+diff --git a/OptiScaler/native/FpsLog.h b/OptiScaler/native/FpsLog.h
+index 8ae1dec..a740032 100644
+--- a/OptiScaler/native/FpsLog.h
++++ b/OptiScaler/native/FpsLog.h
+@@ -11,6 +11,7 @@
+ // pauses, toggles and Dynamic MFG's count, or Auto model resolution's ratio, would otherwise restart the measurement
+ // before it could finish. What runs goes into the measurement line.
+ 
++#include "BoscaliStability.h"
+ #include <cmath>
+ #include <cstdint>
+ #include <format>
+@@ -76,6 +77,12 @@ struct Live
+ class Tracker
+ {
+   public:
++    struct Summary
++    {
++        double seconds = 0, avg = 0, low = 0, worst = 0;
++        uint32_t spikes = 0;
++    };
++    Summary latest {};
+     static constexpr double kSettleMs = 1000.0;  // after a change: rebuilds and pauses are not the setting's frame rate
+     static constexpr double kMeasureMs = 3000.0; // the first measurement: settle + measure fit in a 5 s menu step
+     static constexpr double kRepeatMs = 30000.0; // then one line this often while nothing changes
+@@ -91,6 +98,7 @@ class Tracker
+             _have = true;
+             _settings = settings;
+             _logged = false;
++            latest = {};
+             Restart(nowMs + kSettleMs);
+             return first ? std::nullopt
+                          : std::optional<std::string>(
+@@ -107,12 +115,14 @@ class Tracker
+             _start = nowMs;
+             _presents = 0;
+             _shownStart = live.shownTotal;
++            _times.Begin(nowMs);
+             _fgRanThroughout = live.fgRunning;
+             _fgIdleThroughout = !live.fgRunning;
+             return std::nullopt;
+         }
+ 
+         ++_presents;
++        _times.Present(nowMs);
+         _fgRanThroughout = _fgRanThroughout && live.fgRunning;
+         _fgIdleThroughout = _fgIdleThroughout && !live.fgRunning;
+         const double elapsed = nowMs - _start;
+@@ -138,8 +148,13 @@ class Tracker
+         const std::string model =
+             live.modelPercent > 0 ? std::format(", model applied {}%", live.modelPercent) : std::string();
+ 
+-        const std::string line = std::format("FPS: game {:.1f}, shown {} over {:.1f} s ({}; {}{})", game, shown,
+-                                             seconds, settings.Describe(), running, model);
++        const auto low = _times.Low();
++        latest = { seconds, elapsed / _presents, low, _times.worst, static_cast<uint32_t>(_times.over50) };
++        const std::string line = std::format(
++            "FPS: game {:.1f}, shown {} over {:.1f} s ({}; {}{}) | BSV061 game frames {} avg {:.2f} ms "
++            "1% low {} fps worst {:.2f} ms over50ms {}",
++            game, shown, seconds, settings.Describe(), running, model, _presents, elapsed / _presents,
++            low > 0 ? std::format("{:.1f}", low) : "n/a", _times.worst, _times.over50);
+         _logged = true;
+         Restart(nowMs);
+         return line;
+@@ -154,6 +169,7 @@ class Tracker
+         _shownStart.reset();
+     }
+ 
++    bsv::FrameTimes _times;
+     Settings _settings;
+     bool _have = false;
+     bool _logged = false; // a line went out for these settings: the next one waits kRepeatMs
+diff --git a/OptiScaler/native/NativeDriver.cpp b/OptiScaler/native/NativeDriver.cpp
+index 60c5f82..1ee4a74 100644
+--- a/OptiScaler/native/NativeDriver.cpp
++++ b/OptiScaler/native/NativeDriver.cpp
+@@ -21,6 +21,32 @@
+ #include <cmath>
+ #include <utility>
+ 
++namespace
++{
++SRWLOCK bsvStatsLock = SRWLOCK_INIT;
++native::fpslog::Tracker::Summary bsvSummary {};
++ULONGLONG bsvUpdated = 0;
++} // namespace
++
++// F1 reads a completed window. No file I/O or waiting on either the render or Unity thread.
++extern "C" __declspec(dllexport) int __cdecl Bsv061ReadFrameStats(double* seconds, double* avg, double* low,
++                                                                 double* worst, uint32_t* spikes)
++{
++    if (!seconds || !avg || !low || !worst || !spikes || !TryAcquireSRWLockShared(&bsvStatsLock))
++        return 0;
++    const auto summary = bsvSummary;
++    const auto updated = bsvUpdated;
++    ReleaseSRWLockShared(&bsvStatsLock);
++    if (!summary.low || GetTickCount64() - updated > 35000)
++        return 0;
++    *seconds = summary.seconds;
++    *avg = summary.avg;
++    *low = summary.low;
++    *worst = summary.worst;
++    *spikes = summary.spikes;
++    return 1;
++}
++
+ namespace native
+ {
+ 
+@@ -723,7 +749,7 @@ void LogFpsAfterChange(fpslog::Tracker& tracker, bool xefgShownCounted, bool mod
+     // Vulkan game)
+     fpslog::Live live;
+     auto* fg = state.CurrentFG();
+-    live.fgRunning = fg != nullptr && fg->IsActive() && !fg->IsPaused();
++    live.fgRunning = fg != nullptr && fg->IsGenerating();
+     live.fgMultiplier = live.fgRunning ? fg->GetInterpolatedFrameCount() + 1 : 1;
+ 
+     if (xefgShownCounted && xefgApi && fg != nullptr)
+@@ -733,7 +759,15 @@ void LogFpsAfterChange(fpslog::Tracker& tracker, bool xefgShownCounted, bool mod
+     live.modelPercent = settings.nr && modelPercentKnown ? DlssNr::CurrentModelResolutionPercent() : 0;
+ 
+     if (auto line = tracker.OnPresent(Util::MillisecondsNow(), settings, live))
++    {
++        if (xefgShownCounted && TryAcquireSRWLockExclusive(&bsvStatsLock))
++        {
++            bsvSummary = tracker.latest;
++            bsvUpdated = GetTickCount64();
++            ReleaseSRWLockExclusive(&bsvStatsLock);
++        }
+         LOG_INFO("{}", *line);
++    }
+ }
+ 
+ bool NativeDriver::NrOnlyRunning() const
+diff --git a/OptiScaler/shaders/dlssnr/DlssNr_Dx12.cpp b/OptiScaler/shaders/dlssnr/DlssNr_Dx12.cpp
+index 672a5f4..303db19 100644
+--- a/OptiScaler/shaders/dlssnr/DlssNr_Dx12.cpp
++++ b/OptiScaler/shaders/dlssnr/DlssNr_Dx12.cpp
+@@ -7282,7 +7282,11 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
+                                          g_nr.superiorResolve,
+                                          g_nr.superiorPreset };
+ 
+-        if (!loggedCompose.valid || loggedCompose.whitePoint != composeNow.whitePoint ||
++        // Auto-exposure often changes every frame. Report it at most once per 30 s at
++        // info level. All other changes are still reported immediately.
++        static double lastComposeLogMs = 0;
++        if (!loggedCompose.valid || (loggedCompose.whitePoint != composeNow.whitePoint &&
++            (cfg.LogLevel.value_or_default() <= 1 || Util::MillisecondsNow() - lastComposeLogMs >= 30000.0)) ||
+             loggedCompose.transfer != composeNow.transfer || loggedCompose.colour != composeNow.colour ||
+             loggedCompose.maxRatio != composeNow.maxRatio || loggedCompose.passthrough != composeNow.passthrough ||
+             loggedCompose.debugView != composeNow.debugView || loggedCompose.compareMode != composeNow.compareMode ||
+@@ -7294,6 +7298,7 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
+             loggedCompose.superiorPreset != composeNow.superiorPreset)
+         {
+             loggedCompose = composeNow;
++            lastComposeLogMs = Util::MillisecondsNow();
+             LOG_INFO("DLSS-NR composition: paper white {:.2f}x, detail {:.2f}, colour {:.2f}, guard "
+                      "{:.1f}x, colour transform {}, transfer {}, model {}x{}, passes {} (feedback {:.2f}), "
+                      "debug view {}, compare {}",

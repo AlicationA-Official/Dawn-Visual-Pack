@@ -1,0 +1,221 @@
+# --- member level edits for the trimmed Core assembly ---
+skip-method BoscaliSummer.Core.Plugin Awake
+skip-method BoscaliSummer.Core.Plugin OnDestroy
+skip-field BoscaliSummer.Core.Plugin mod
+remove-method BoscaliSummer.Core.Plugin Awake
+remove-method BoscaliSummer.Core.Plugin OnDestroy
+remove-field BoscaliSummer.Core.Plugin mod
+strip-plugin-attrs
+smooth-rain-atmosphere
+# Retained resources. The two terrain heightfields are stored using lossless Deflate.
+keep-resource BoscaliSummer.THIRD-PARTY-NOTICES.txt
+keep-resource BoscaliSummer.AvionicsUi.ThirdParty.UIEffect.LICENSE.txt
+keep-resource BoscaliSummer.AvionicsUi.ThirdParty.UIEffect.NOTICE.txt
+keep-resource BoscaliSummer.AvionicsUi.ThirdParty.UIToolkitExtensions.LICENSE.txt
+keep-resource BoscaliSummer.AvionicsUi.ThirdParty.UIToolkitExtensions.NOTICE.txt
+keep-resource BoscaliSummer.Weather.sky.bundle
+keep-resource BoscaliSummer.Weather.weatherrain.bundle
+keep-resource BoscaliSummer.Weather.surfaces.bundle
+keep-resource BoscaliSummer.Weather.orbit-clouds.png
+keep-resource BoscaliSummer.Fx.particles.bundle
+keep-resource BoscaliSummer.WorldDetail.bundle
+keep-resource BoscaliSummer.WorldDetail.png
+keep-resource BoscaliSummer.Sfx.weather-rain-exterior.wav
+keep-resource BoscaliSummer.Sfx.weather-rain-canopy.wav
+keep-resource BoscaliSummer.Sfx.weather-thunder-0.wav
+keep-resource BoscaliSummer.Sfx.weather-thunder-1.wav
+keep-resource BoscaliSummer.QoL.nightvision.bundle
+keep-resource BoscaliSummer.Command.terrain2_map.bmap
+keep-resource BoscaliSummer.Command.terrain_naval_map.bmap
+keep-resource NOAvionics.avionics-ui.bundle
+keep-resource NOAvionics.avionics-fx.bundle
+keep-resource NOAvionics.avionics-icons.bundle
+
+# Legacy full-source trim rules. The current build drops VisorOverlay with CanopyFrost.
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Width
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Width
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Height
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Height
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay TintId
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay TintId
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay SunId
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay SunId
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay FogId
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay FogId
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay BrowId
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay BrowId
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay LightId
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay LightId
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay CurveId
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay CurveId
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay ReflectId
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay ReflectId
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay SunViewId
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay SunViewId
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay root
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay root
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay canvas
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay canvas
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay image
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay image
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay hud
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay hud
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay material
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay material
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay texture
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay texture
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay mask
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay mask
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay baking
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay baking
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay shaderWarned
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay shaderWarned
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay IgnoreHud
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay IgnoreHud
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay fog
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay fog
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay tint
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay tint
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay brow
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay brow
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay sunLit
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay sunLit
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay curve
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay curve
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay reflect
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay reflect
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay light
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay light
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay sunView
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay sunView
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay written
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay written
+skip-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay writtenValid
+remove-field BoscaliSummer.Features.Immersion.Visuals.VisorOverlay writtenValid
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay get_Visible
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay get_Visible
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay get_Tint
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay get_Tint
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay get_SunLit
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay get_SunLit
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay get_Fog
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay get_Fog
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay get_Brow
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay get_Brow
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay get_Curve
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay get_Curve
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay get_SortingOrder
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay get_SortingOrder
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay get_HudMode
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay get_HudMode
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Tick
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Tick
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Hide
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Hide
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Release
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Release
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay SetEnabled
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay SetEnabled
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Ensure
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Ensure
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay ResolveOrder
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay ResolveOrder
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay WriteAll
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay WriteAll
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Write
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Write
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay .ctor
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay .ctor
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay .cctor
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay .cctor
+remove-nested BoscaliSummer.Features.Immersion.Visuals.VisorOverlay
+skip-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay <Ensure>b__50_0
+remove-method BoscaliSummer.Features.Immersion.Visuals.VisorOverlay <Ensure>b__50_0
+
+# --- v0.2.0: Configuration Manager is the only settings UI; no pack hotkeys ---
+# Remove the two legacy console key entries from the WeatherSettings binder. Bind happens in
+# the plugin first (Chinese display metadata), then the core constructor reuses those entries.
+strip-bind BoscaliSummer.Features.Weather.Configuration.WeatherSettings .ctor ConsoleKey
+strip-bind BoscaliSummer.Features.Weather.Configuration.WeatherSettings .ctor ConsoleKeyRequiresCtrl
+# ImmersionSettings also binds cockpit/audio/key features that this pack does not ship. Keep only
+# the entries whose code paths are retained; the rest stay as orphaned values in old cfg files.
+keep-binds BoscaliSummer.Features.Immersion.Configuration.ImmersionSettings .ctor Enabled,ContrailsEnabled,DustWakeEnabled,AirfieldLightsEnabled,CityLightsEnabled,ForestVariationEnabled,UnderbrushEnabled,VapourEnabled,SkyOpticsEnabled
+strip-console-hotkey
+strip-call BoscaliSummer.Features.Weather.Runtime.WeatherManager ResetForScene CloseConsole
+strip-call BoscaliSummer.Features.Weather.Runtime.WeatherManager OnDestroy CloseConsole
+remove-method-early BoscaliSummer.Features.Weather.Runtime.WeatherManager ConsoleKeyPressed
+remove-method-early BoscaliSummer.Features.Weather.Runtime.WeatherManager OpenConsole
+remove-method-early BoscaliSummer.Features.Weather.Runtime.WeatherManager ToggleConsole
+remove-method-early BoscaliSummer.Features.Weather.Runtime.WeatherManager CloseConsole
+remove-field-early BoscaliSummer.Features.Weather.Runtime.WeatherManager console
+remove-method-early BoscaliSummer.Core.Contracts.IWeatherDirector OpenConsole
+remove-method-early BoscaliSummer.Core.Game.ForeignMods KeyDown
+# Remove the now-unreachable legacy ConsoleKey accessors/properties/backing fields entirely.
+remove-method-early BoscaliSummer.Features.Weather.Configuration.WeatherSettings get_ConsoleKey
+remove-method-early BoscaliSummer.Features.Weather.Configuration.WeatherSettings get_ConsoleKeyRequiresCtrl
+remove-property-early BoscaliSummer.Features.Weather.Configuration.WeatherSettings ConsoleKey
+remove-property-early BoscaliSummer.Features.Weather.Configuration.WeatherSettings ConsoleKeyRequiresCtrl
+remove-property-early BoscaliSummer.Ui.AvBundle Ground
+remove-property-early BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Visible
+remove-property-early BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Tint
+remove-property-early BoscaliSummer.Features.Immersion.Visuals.VisorOverlay SunLit
+remove-property-early BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Fog
+remove-property-early BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Brow
+remove-property-early BoscaliSummer.Features.Immersion.Visuals.VisorOverlay Curve
+remove-property-early BoscaliSummer.Features.Immersion.Visuals.VisorOverlay SortingOrder
+remove-property-early BoscaliSummer.Features.Immersion.Visuals.VisorOverlay HudMode
+remove-field-early BoscaliSummer.Features.Weather.Configuration.WeatherSettings <ConsoleKey>k__BackingField
+remove-field-early BoscaliSummer.Features.Weather.Configuration.WeatherSettings <ConsoleKeyRequiresCtrl>k__BackingField
+# Separate cloud-shadow switch: the plugin sets this public static flag from F1.
+add-cloud-shadow-toggle
+
+# --- v0.2.0: ModConfiguration is only a two-section container ---
+# The old container retains fields for every module and pulls the HUD/UI graph (and its
+# Avionics UI bundles) back into the subset. Keep only the Weather/Immersion accessors the
+# retained code actually reads; the plugin creates the container uninitialised.
+keep-members BoscaliSummer.Core.Config.ModConfiguration <Weather>k__BackingField,<Immersion>k__BackingField,get_Weather,get_Immersion,Weather,Immersion
+
+# Original settings used by the cinematic volume and night-vision renderer.
+keep-binds BoscaliSummer.Features.Effects.Configuration.EffectsSettings .ctor NightVisionLook
+keep-members BoscaliSummer.Features.Effects.Configuration.EffectsSettings .ctor,<Cinematic>k__BackingField,Cinematic,get_Cinematic,<NightVisionLook>k__BackingField,NightVisionLook,get_NightVisionLook
+
+# Menu labels are attributes. Enum names and values still serialize as before.
+enum-label BoscaliSummer.Features.Effects.Configuration.CinematicLook Atmospheric 氛围
+enum-label BoscaliSummer.Features.Effects.Configuration.CinematicLook Realistic 写实
+enum-label BoscaliSummer.Features.Effects.Configuration.CinematicLook Tactical 战术
+enum-label BoscaliSummer.Features.Effects.NightVision.NvgLook Vanilla 原生绿磷
+enum-label BoscaliSummer.Features.Effects.NightVision.NvgLook WhitePhosphor 白磷
+enum-label BoscaliSummer.Features.Effects.NightVision.NvgLook Fused 融合夜视
+enum-label BoscaliSummer.Features.Weather.Domain.WeatherSeedMode Random 随机
+enum-label BoscaliSummer.Features.Weather.Domain.WeatherSeedMode Mission 按任务固定
+enum-label BoscaliSummer.Features.Weather.Domain.WeatherSeedMode Fixed 固定种子
+enum-label BoscaliSummer.Features.Weather.Configuration.WeatherQuality Low 低
+enum-label BoscaliSummer.Features.Weather.Configuration.WeatherQuality Medium 中
+enum-label BoscaliSummer.Features.Weather.Configuration.WeatherQuality High 高
+enum-label BoscaliSummer.Features.Weather.Configuration.WeatherQuality Ultra 极高
+enum-label BoscaliSummer.Features.Weather.Configuration.WeatherQuality Custom 自定义
+
+# --- fix 2: no game-method patches in this pack ---
+empty-array-return BoscaliSummer.Features.Weather.WeatherModule get_PatchTypes
+
+# --- fix 2: drop the dead MFD weather page registration (no display consumer ships) ---
+strip-mfd-page
+
+# --- fix 3: pack-owned Mirage message identity (message id = FullName stable hash) ---
+rename-type BoscaliSummer.Features.Weather.Networking.WeatherSyncMessage VisualPackWeatherSync
+
+# --- fix 2b: no MFD page host exists in this pack; drop the dead registrar and its UI chain ---
+skip-method BoscaliSummer.Core.Modules.ModuleContext AddMfdPage
+remove-method BoscaliSummer.Core.Modules.ModuleContext AddMfdPage
+skip-method BoscaliSummer.Core.Modules.ModuleContext/<>c__DisplayClass28_0`1 <AddMfdPage>b__0
+remove-method BoscaliSummer.Core.Modules.ModuleContext/<>c__DisplayClass28_0`1 <AddMfdPage>b__0
+skip-field BoscaliSummer.Core.Modules.ModuleContext/<>c__DisplayClass28_0`1 page
+remove-field BoscaliSummer.Core.Modules.ModuleContext/<>c__DisplayClass28_0`1 page
+
+# --- fix 2c: AvBundle.get_Ground/console-ground belongs to the removed MFD console skin ---
+skip-method BoscaliSummer.Ui.AvBundle get_Ground
+remove-method BoscaliSummer.Ui.AvBundle get_Ground
+skip-field BoscaliSummer.Ui.AvBundle groundTried
+remove-field BoscaliSummer.Ui.AvBundle groundTried
+skip-field BoscaliSummer.Ui.AvBundle ground
+remove-field BoscaliSummer.Ui.AvBundle ground

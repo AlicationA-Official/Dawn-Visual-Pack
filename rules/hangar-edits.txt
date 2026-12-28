@@ -1,0 +1,21 @@
+strip-plugin-attrs
+keep-members UIPlus.Plugin Logger
+keep-members UIPlus.Menu.MenuSettings ResolveAccent
+keep-members UIPlus.Menu.TitleMenu Place
+keep-members UIPlus.Menu.TitleMenuLayout Background,Dim,Bright,HeadingColour,TopLeft,Paint,.cctor
+keep-members UIPlus.Helpers.ArcadeHud GameHudColour
+remove-method-early UIPlus.Hangar.HangarList Bind
+remove-field-early UIPlus.Hangar.HangarList LiveryPicker
+remove-field-early UIPlus.Hangar.HangarList Presets
+remove-field-early UIPlus.Hangar.HangarListStyle SideListRole
+hangar-visual-pack
+enum-label UIPlus.Hangar.HangarListStyle Vanilla 原版
+enum-label UIPlus.Hangar.HangarListStyle CompactGrid 紧凑网格
+enum-label UIPlus.Hangar.HangarListStyle SideListRank 按等级分组的侧栏
+enum-label UIPlus.Hangar.WeaponPickerStyle Popup 紧凑弹窗
+enum-label UIPlus.Hangar.WeaponPickerStyle FullBrowser 完整浏览器
+enum-label UIPlus.Hangar.WeaponSlotStyle BottomBar 仅原版武器栏
+enum-label UIPlus.Hangar.WeaponSlotStyle Hybrid 武器栏与挂点标记
+enum-label UIPlus.Hangar.WeaponSlotStyle PylonMarkersOnly 优先使用挂点标记
+enum-label UIPlus.Hangar.PylonLabelStyle BesideAircraft 机体两侧
+enum-label UIPlus.Hangar.PylonLabelStyle NearPylons 贴近挂点
