@@ -29,6 +29,30 @@ namespace DawnVisualPack
             return Math.Max(1f, Math.Min(factor, Math.Min(60f, thickness / 20f) / step));
         }
 
+        // Share the same distance ramp for depth and color. Small auxiliary
+        // targets use a slightly coarser budget, except through a zoom lens.
+        internal static float ViewStep(CloudBudget mode, bool main, bool auxiliary,
+            float fov, int width, int height, float relativeY, float thickness, float step, float rain)
+        {
+            if (mode == CloudBudget.原版 || !(fov > 0 && fov < 180)) return 1;
+            if (!main && (!auxiliary || width < 1 || height < 1 || Math.Max(width,height) > 1280 || fov < 35)) return 1;
+            float baseScale = StepScale(mode, true, relativeY, thickness, step, rain);
+            if (baseScale <= 1) return 1;
+            float zoom = Math.Clamp((fov - 20f) / 35f, 0f, 1f);
+            float gain = main ? 1f + .25f * zoom : 1f + .55f * zoom;
+            return Math.Min(1f + (baseScale - 1f) * gain, Math.Min(60f, thickness / 20f) / step);
+        }
+
+        // Only use a coarser depth grid on distant clouds in small performance
+        // views. Retain the native grid for zoom, close passes and stock modes.
+        internal static int ViewSpacing(int original, CloudEdgeMode mode, bool main, bool small, float scale, CloudBudget march)
+        {
+            if (main) return Spacing(original, mode, true);
+            if (!small || march != CloudBudget.性能 || mode == CloudEdgeMode.原版 || mode == CloudEdgeMode.兼容 ||
+                original < 1 || original >= 8 || !(scale >= 1.2f)) return original;
+            return Math.Min(8,original+2);
+        }
+
         internal static float ShadowPeriod(CloudBudget mode, float original, bool main, bool stable)
         {
             if (!main || !stable || !(original > 0 && original < 0.5f)) return original;
@@ -46,6 +70,8 @@ namespace DawnVisualPack
         }
         readonly Dictionary<object, Work> pending = new Dictionary<object, Work>(16);
         Work recording;
+        UniversalCameraData depthView;
+        int inputGrid, outputGrid;
         float executingScale = 1, shadowHold;
         bool marchReady, shadowReady, failedView, failedShadow, failedStats;
         CloudMetrics metrics;
@@ -104,6 +130,7 @@ namespace DawnVisualPack
 
         void UpdatePerformance(SkyFrame next, bool changed)
         {
+            depthView = null;
             pending.Clear();
             recording = default;
             shadowView = null;
@@ -146,6 +173,7 @@ namespace DawnVisualPack
 
         void ResetPerformance()
         {
+            depthView = null;
             pending.Clear();
             recording = default;
             shadowView = null;
@@ -161,6 +189,7 @@ namespace DawnVisualPack
             var o = active;
             if (o == null) return;
             o.recording = default;
+            o.depthView = null;
             if (NeuralBridge.WantsCloudMotion)
             {
                 try
@@ -179,19 +208,27 @@ namespace DawnVisualPack
                 var camera = data.camera;
                 if (!camera || !(o.qualityField.GetValue(___owner) is Quality q)) return;
                 bool main = data.renderType == CameraRenderType.Base && MainCameraView.Matches(camera);
-                float scale = o.marchReady ? StepScale(o.config.CloudMarch.Value, main,
+                var target = data.cameraTargetDescriptor;
+                bool auxiliary = !main && o.config.AuxiliaryClouds.Value && data.renderType == CameraRenderType.Base &&
+                    camera.cameraType == CameraType.Game && camera.targetTexture && !camera.orthographic &&
+                    !camera.stereoEnabled && camera != CameraStateManager.i?.mainCamera;
+                float scale = o.marchReady ? ViewStep(o.config.CloudMarch.Value, main, auxiliary,
+                    camera.fieldOfView, target.width, target.height,
                     camera.transform.position.y - ___cloudOrigin.y, ___weather.thickness,
                     q.rayStep, o.frame.Signal.Rain) : 1;
                 o.recording.scale = scale;
+                o.inputGrid = q.cloudDepthPixelSize;
+                o.outputGrid = o.spacingFailed || !o.depthReady ? o.inputGrid :
+                    ViewSpacing(o.inputGrid, o.config.CloudEdges.Value, main, auxiliary && scale > 1,
+                        scale, o.config.CloudMarch.Value);
+                o.depthView = data;
                 if (o.metrics != null)
                 {
                     try
                     {
-                        var desc = data.cameraTargetDescriptor;
-                        int spacing = o.spacingFailed || !o.depthReady ? q.cloudDepthPixelSize :
-                            Spacing(q.cloudDepthPixelSize, o.config.CloudEdges.Value, main);
+                        int spacing = o.outputGrid;
                         var view = o.metrics.For(camera, main);
-                        view.Graph(desc.width, desc.height, q, spacing, scale);
+                        view.Graph(target.width, target.height, q, spacing, scale);
                         o.recording.view = view;
                     }
                     catch (Exception e) { o.FailMetrics(e); }

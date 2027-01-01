@@ -17,7 +17,8 @@ namespace DawnVisualPack
         VolumetricCloudGenerationSettings generation;
         bool regionsReady;
         uint regionSeed;
-        readonly Vector3[] drySpots = new Vector3[4];
+        float regionHalfX, regionHalfZ;
+        readonly Vector3[] drySpots = new Vector3[8];
 
         void InstallOptics(Type feature)
         {
@@ -204,36 +205,53 @@ namespace DawnVisualPack
             };
         }
 
-        // One dry centre per quadrant. The relative anomaly is time-independent,
-        // so a front can fade in/out without jumping to a new camera-relative cell.
+        static Vector3 FindBreak(uint seed, int q, float halfX, float halfZ)
+        {
+            Vector3 best = new Vector3(0, float.NegativeInfinity, 0);
+            bool outer = q >= 4;
+            for (int i = 0; i < 5; i++)
+            for (int j = 0; j < 5; j++)
+            {
+                if (outer && i < 3 && j < 3) continue;
+                float x = halfX * ((q & 1) == 0 ? -1 : 1) * (outer ? .18f + .17f*i : .10f + .08f*i);
+                float z = halfZ * ((q & 2) == 0 ? -1 : 1) * (outer ? .18f + .17f*j : .10f + .08f*j);
+                float dryness = -WeatherRounds.SpatialAnomaly(seed, x, z);
+                if (dryness > best.y) best = new Vector3(x, dryness, z);
+            }
+            return best;
+        }
+
+        // Split each quadrant into an inner and outer region. Search the
+        // static field even when fixed weather suppresses local rain variation.
         void RegionalOpenings(WeatherField field, WeatherKey key)
         {
             float weight = config.RegionalClouds.Value;
-            if (!WeatherRounds.Applies(key) || weight <= 0 || field.HalfX <= 0 || field.HalfZ <= 0) return;
-            var round = new WeatherRounds(key, field.Time);
-            if (!regionsReady || regionSeed != key.Seed)
+            bool automatic = WeatherRounds.Applies(key);
+            if ((!automatic && !WeatherProfiles.Fixed(key)) || weight <= 0 || field.HalfX <= 0 || field.HalfZ <= 0) return;
+            float cover = frame.Signal.Cover;
+            if (cover <= 0 || cover >= .88f) return;
+            var round = automatic ? new WeatherRounds(key, field.Time) : default;
+            if (!regionsReady || regionSeed != key.Seed || regionHalfX != field.HalfX || regionHalfZ != field.HalfZ)
             {
                 regionSeed = key.Seed;
-                for (int q = 0; q < 4; q++)
+                regionHalfX = field.HalfX;
+                regionHalfZ = field.HalfZ;
+                uint seed = WeatherRounds.RegionSeed(key.Seed);
+                for (int q = 0; q < drySpots.Length; q++)
                 {
-                    Vector3 best = default;
-                    for (int i = 0; i < 5; i++)
-                    for (int j = 0; j < 5; j++)
-                    {
-                        float x = field.HalfX * ((q & 1) == 0 ? -1 : 1) * (.1f + .18f * i);
-                        float z = field.HalfZ * (q < 2 ? -1 : 1) * (.1f + .18f * j);
-                        float dryness = -round.Anomaly(x, z);
-                        if (dryness > best.y) best = new Vector3(x, dryness, z);
-                    }
-                    drySpots[q] = best;
+                    drySpots[q] = FindBreak(seed, q, field.HalfX, field.HalfZ);
                 }
                 regionsReady = true;
             }
+            float span = Math.Min(field.HalfX, field.HalfZ);
+            float broad = WeatherRounds.GapScale(cover) * Math.Min(42000f, span * .50f);
+            float small = Math.Min(10500f, span * .24f) * Math.Clamp((.88f - cover) / .1f, 0f, 1f);
             foreach (var point in drySpots)
             {
-                float local = round.Local(point.x, point.z);
-                float strength = WeatherRounds.OpeningStrength(point.y, local, frame.Signal.Cover);
-                float radius = strength * weight * Math.Min(10500f, Math.Min(field.HalfX, field.HalfZ) * .24f);
+                float local = automatic ? round.GapLocal(point.y) : 0f;
+                float strength = automatic ? WeatherRounds.OpeningStrength(point.y, local, cover) : 0f;
+                float scale = WeatherRounds.GapFade(local) * Math.Clamp(.85f + point.y * 2f, .60f, 1.15f);
+                float radius = weight * Math.Max(strength * small, scale * broad);
                 if (radius > 30f) Gap(point.x, point.z, radius, true);
             }
         }

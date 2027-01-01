@@ -29,7 +29,7 @@ namespace DawnVisualPack
             public Unit Unit;
             public Missile Missile;
             public readonly List<Source> Sources = new List<Source>();
-            public readonly List<Renderer> Stock = new List<Renderer>();
+            public readonly List<(ParticleSystem system, ParticleSystemRenderer renderer, bool owned)> Stock = new();
             public bool Seen, Hidden;
             public float Temperature, Moisture;
 
@@ -37,12 +37,23 @@ namespace DawnVisualPack
             {
                 if (Hidden == hide) return;
                 Hidden = hide;
-                foreach (var r in Stock) if (r) r.forceRenderingOff = hide;
+                for (int i = 0; i < Stock.Count; ++i)
+                {
+                    var (system,r,owned) = Stock[i];
+                    // Another effect may have hidden this renderer since discovery.
+                    if (!r || (hide ? r.forceRenderingOff : !owned)) continue;
+                    r.forceRenderingOff = hide;
+                    NativePerformance.Own(system,r,hide);
+                    Stock[i] = (system,r,hide);
+                }
             }
         }
 
         readonly ManualLogSource log;
-        readonly List<Track> tracks = new List<Track>();
+        readonly List<Track> tracks = new List<Track>(40);
+        readonly Dictionary<Unit,Track> byUnit = new(40);
+        readonly List<JetNozzle> nozzles = new();
+        readonly List<VaporEffect> effects = new();
         AccessTools.FieldRef<VaporEffect,VaporEmitter[]> emitters;
         AccessTools.FieldRef<VaporEmitter,bool> contrail;
         AccessTools.FieldRef<JetNozzle,Transform> thrust;
@@ -79,9 +90,7 @@ namespace DawnVisualPack
             Vector3 p = unit.transform.position;
             float h = p.y - Datum.LocalSeaY;
             if (h < 6000f || h > 20000f || (p-eye).sqrMagnitude > 40000f*40000f) return;
-            Track t = null;
-            foreach (var item in tracks) if (item.Unit == unit) { t = item; break; }
-            if (t == null)
+            if (!byUnit.TryGetValue(unit, out Track t))
             {
                 if (tracks.Count >= 40) return;
                 t = new Track { Unit = unit, Missile = missile };
@@ -89,11 +98,14 @@ namespace DawnVisualPack
                 else
                 {
                     thrust ??= AccessTools.FieldRefAccess<JetNozzle,Transform>("thrustTransform");
-                    foreach (var nozzle in unit.GetComponentsInChildren<JetNozzle>(true))
+                    unit.GetComponentsInChildren(true, nozzles);
+                    foreach (var nozzle in nozzles)
                         t.Sources.Add(new Source { Nozzle = nozzle, Exit = thrust(nozzle) });
+                    nozzles.Clear();
                     if (t.Sources.Count > 0) FindStock(t);
                 }
                 tracks.Add(t);
+                byUnit.Add(unit,t);
             }
             t.Seen = true;
             if (t.Sources.Count == 0) return;
@@ -111,7 +123,8 @@ namespace DawnVisualPack
         {
             emitters ??= AccessTools.FieldRefAccess<VaporEffect,VaporEmitter[]>("emitters");
             contrail ??= AccessTools.FieldRefAccess<VaporEmitter,bool>("contrail");
-            foreach (var fx in t.Unit.GetComponentsInChildren<VaporEffect>(true))
+            t.Unit.GetComponentsInChildren(true, effects);
+            foreach (var fx in effects)
             {
                 var list = emitters(fx);
                 if (list == null) continue;
@@ -122,9 +135,10 @@ namespace DawnVisualPack
                     if (name.StartsWith("wingtipvortex", StringComparison.OrdinalIgnoreCase) ||
                         name.Equals("vaporCone", StringComparison.OrdinalIgnoreCase)) continue;
                     var r = e.particles.GetComponent<ParticleSystemRenderer>();
-                    if (r && !r.forceRenderingOff) t.Stock.Add(r);
+                    if (r && !r.forceRenderingOff) t.Stock.Add((e.particles,r,false));
                 }
             }
+            effects.Clear();
         }
 
         void Refresh(Vector3 eye)
@@ -137,6 +151,7 @@ namespace DawnVisualPack
                 if (!tracks[i].Seen)
                 {
                     tracks[i].HideStock(false);
+                    byUnit.Remove(tracks[i].Unit);
                     tracks.RemoveAt(i);
                 }
         }
@@ -280,6 +295,9 @@ namespace DawnVisualPack
         {
             foreach (var t in tracks) t.HideStock(false);
             tracks.Clear();
+            byUnit.Clear();
+            effects.Clear();
+            nozzles.Clear();
             if (cloud) Object.Destroy(cloud.gameObject);
             cloud = null;
             origin = null;

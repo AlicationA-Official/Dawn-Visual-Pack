@@ -34,6 +34,7 @@ namespace DawnVisualPack
             HangarList.FixWeaponScrolling = config.WeaponPickerEnabled;
             CompactHangarGrid.DockSidebar = HangarSidebarAnchor.Dock;
             HangarList.FitWeaponPopup = HangarWeaponRow.Attach;
+            HangarArmory.Install();
             HangarList.DispatchMountPreview = HangarMountPreview.Dispatch;
             PylonMarkers.SamePreview = HangarMountPreview.SamePreview;
             PylonLayout.ResolveSide = HangarPylonPlacement.ResolveSide;
@@ -88,6 +89,13 @@ namespace DawnVisualPack
             UpdateFeatures();
             if (!HangarList.FeaturesEnabled || _layoutStoppedFrame == Time.frameCount) return;
             RefreshPylons();
+            // Initialize has returned, including other mods' postfixes. Multiple
+            // initializations before this tick coalesce into the latest roster.
+            if (HangarList.InventoryPending)
+            {
+                HangarList.InventoryPending = false;
+                _aircraftLayoutPending = true;
+            }
             if (!_aircraftLayoutPending) return;
 
             var inventory = HangarList.ObservedInventory;
@@ -193,6 +201,7 @@ namespace DawnVisualPack
             finally
             {
                 _observers.UnpatchSelf();
+                HangarList.InventoryPending = false;
                 HangarList.ObservedInventory = null;
                 HangarList.ObservedPlayer = null;
                 PylonMarkers.ObservedLoadout = null;

@@ -36,6 +36,7 @@ namespace DawnVisualPack
         ManualLogSource Logger;
         PluginConfig _config;
         Harmony _cameraHarmony;
+        NativePerformance _performance;
         Harmony _nightVisionHarmony;
         Unity6Weather _unityWeather;
         WeatherRendering _weatherRendering;
@@ -163,6 +164,7 @@ namespace DawnVisualPack
                 visualContext.AddSceneService<CinematicGrade>(70).Configure(_config.Cinematic, Logger);
                 visualContext.AddSceneService<TerrainGridOverlay>(72).Configure(_config, Logger);
                 visualContext.AddSceneService<MissileLinesOverlay>(73).Configure(_config.MissileLines, Logger);
+                _performance = new NativePerformance(_config, Logger);
                 InstallCameraPatch();
                 InstallNightVision(visualContext);
                 try { NeuralBridge.Install(_root, _config.Neural, Logger); }
@@ -320,8 +322,11 @@ namespace DawnVisualPack
                 case WeatherCommand.晴朗:
                     ApplySky(manager, 0, "clear");
                     break;
-                case WeatherCommand.晴间积云:
+                case WeatherCommand.少云:
                     ApplySky(manager, 7, "fair-weather cumulus");
+                    break;
+                case WeatherCommand.多云:
+                    ApplySky(manager, WeatherProfiles.Moderate, "moderate cloud");
                     break;
                 case WeatherCommand.阴天:
                     ApplySky(manager, 28, "low stratus overcast");
@@ -415,6 +420,8 @@ namespace DawnVisualPack
                 catch (Exception ex) { Logger?.LogWarning("Module rollback failed: " + ex.Message); }
             }
             _contexts.Clear();
+            _performance?.Dispose();
+            _performance = null;
             RemoveNightVisionPatch();
             try { FxBus.Shutdown(); }
             catch (Exception ex) { Logger?.LogWarning("FX shutdown failed: " + ex.Message); }

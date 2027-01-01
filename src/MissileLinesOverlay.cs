@@ -20,8 +20,8 @@ namespace DawnVisualPack
     {
         const int MaxShown = 4;
         readonly MissileTracker _tracker = new MissileTracker();
-        readonly List<MissileTrack> _scratch = new List<MissileTrack>(3);
-        readonly HashSet<Unit> _markedTargets = new HashSet<Unit>();
+        readonly Dictionary<Unit,(bool visible, Vector2 anchor, float half, Vector3 world)> _markedTargets = new(MaxShown);
+        readonly int[] _seconds = new int[MaxShown];
         readonly TextMeshProUGUI[] _labels = new TextMeshProUGUI[MaxShown];
         ConfigEntry<bool> _enabled;
         AccessTools.FieldRef<Missile, Unit> _targetOf;
@@ -55,7 +55,12 @@ namespace DawnVisualPack
                 return;
             }
 
-            _tracker.Read(own, _scratch);
+            // We draw live missiles in registration order. Avoid ranking the
+            // nearest three and constructing weapon details that are never read.
+            if (own != _tracker.subscribed) _tracker.Swap(own);
+            var live = _tracker.live;
+            for (int i = live.Count-1; i >= 0; --i)
+                if (!live[i] || live[i].disabled) live.RemoveAt(i);
             var missiles = _tracker.Missiles;
             var cameras = SceneSingleton<CameraStateManager>.i;
             var camera = cameras == null ? null : cameras.mainCamera;
@@ -147,8 +152,13 @@ namespace DawnVisualPack
 
             Unit target = _targetOf(missile);
             if (target == null || target.disabled) return;
-            bool first = _markedTargets.Add(target);
-            bool anchored = TargetAnchor(own, target, out var anchor, out float half, out var world);
+            bool first = !_markedTargets.TryGetValue(target,out var projection);
+            if (first)
+            {
+                projection.visible = TargetAnchor(own,target,out projection.anchor,out projection.half,out projection.world);
+                _markedTargets.Add(target,projection);
+            }
+            var (anchored,anchor,half,world) = projection;
             Rgba targetInk = selected != null && selected.Contains(target)
                 ? ink : HudInk.Range(ink, Vector3.Distance(_view.Eye, world));
             if (_view.Clip(position, world, out var from, out var to))
@@ -168,7 +178,11 @@ namespace DawnVisualPack
                 var label = _labels[_labelsUsed++];
                 label.rectTransform.anchoredPosition = anchor + new Vector2(radius + 48f, -7f);
                 label.color = new Color(targetInk.R, targetInk.G, targetInk.B, targetInk.A);
-                label.SetText("IMPACT {0:0}S", seconds);
+                if (!label.gameObject.activeSelf || _seconds[_labelsUsed-1] != seconds)
+                {
+                    _seconds[_labelsUsed-1] = seconds;
+                    label.SetText("IMPACT {0:0}S", seconds);
+                }
                 if (!label.gameObject.activeSelf) label.gameObject.SetActive(true);
             }
 
@@ -240,7 +254,7 @@ namespace DawnVisualPack
         public void ResetForScene()
         {
             _tracker.Release();
-            _scratch.Clear();
+            Array.Clear(_seconds,0,_seconds.Length);
             _markedTargets.Clear();
             DestroyCanvas();
         }

@@ -120,11 +120,101 @@ static class HangarEdits
         if (accents != 5)
             throw new InvalidOperationException($"Unexpected hangar accent lookup count: {accents}");
         StyleWeaponPicker(Type("WeaponPicker"), Type("PickerChrome"));
+        ExtendWeapons(list, Type("WeaponPicker"), Type("WeaponPickerOptions"), Type("StockLoadout"));
         Console.WriteLine("pre-edit: gray weapon picker, double-width scroll tracks, other hangar accents unchanged");
         Console.WriteLine($"pre-edit: live aircraft layouts, docked rank sidebar, stable pylon labels, and {transitions} disabled button fades");
 
         TypeDefinition Type(string name) => module.GetType("UIPlus.Hangar." + name)
             ?? throw new InvalidOperationException("Missing UIPlus.Hangar." + name);
+    }
+
+    static void ExtendWeapons(TypeDefinition list, TypeDefinition picker, TypeDefinition options, TypeDefinition stock)
+    {
+        var option = picker.NestedTypes.Single(t => t.Name == "Option");
+        option.IsNestedAssembly = true;
+        foreach (var f in option.Fields.Where(f=>f.IsPrivate)) f.IsAssembly = true;
+        foreach (var name in new[]{"_root","_panel","_scale","_browser","_tabs","_tab","_font","_options",
+            "_selector","_dropdown","_scroll","_categories","_escapeHeld","Hardpoint","_detailOption","_accent","_search"})
+            Field(picker,name).IsAssembly = true;
+        foreach (var name in new[]{"AddTab","Filter","TryOpen","Close","get_Current"})
+            Method(picker,name).IsAssembly = true;
+        foreach (var name in new[]{".ctor","get_Slots","Dropdown","TryOptions"})
+            Method(stock,name).IsAssembly = true;
+        var ts = list.Module.TypeSystem;
+        var full = AddCallback(list,"FullWeaponLayout",false,picker);
+        Replace(Method(picker,"PlaceBrowser"), il => new[]{
+            il.Create(OpCodes.Ldsfld,full), il.Create(OpCodes.Ldarg_0),
+            il.Create(OpCodes.Callvirt,Invoke(full)), il.Create(OpCodes.Ret) });
+
+        // Build tabs once from the finished options, after rows and search exist.
+        var panel = Method(picker,"BuildPanel").Body;
+        var afterSearch = panel.Instructions.Single(i=>i.OpCode==OpCodes.Stfld &&
+            (i.Operand as FieldReference)?.Name=="_search").Next;
+        var endLoop = panel.Instructions.Last(i=>IsCall(i,"AddTab"));
+        while (endLoop.OpCode != OpCodes.Blt_S) endLoop = endLoop.Next;
+        if (afterSearch.OpCode!=OpCodes.Ldtoken || endLoop.Next.OpCode!=OpCodes.Ldarg_0)
+            throw new InvalidOperationException("Unknown weapon tab layout");
+        var il = panel.GetILProcessor();
+        // Remove the skipped block including its enumerator's finally clause.
+        var removed = panel.Instructions.SkipWhile(i=>i!=afterSearch).TakeWhile(i=>i!=endLoop.Next).ToArray();
+        foreach (var eh in panel.ExceptionHandlers.Where(e=>removed.Contains(e.TryStart)).ToArray())
+            panel.ExceptionHandlers.Remove(eh);
+        foreach (var op in removed) il.Remove(op);
+        // The full browser has a clickable close button in the hint's place.
+        var hint = panel.Instructions.Single(i=>i.OpCode==OpCodes.Ldstr && Equals(i.Operand,"ESC TO CLOSE"));
+        Insert(il,hint,il.Create(OpCodes.Ldarg_0),il.Create(OpCodes.Ldfld,Field(picker,"_browser")),
+            il.Create(OpCodes.Brfalse,hint),il.Create(OpCodes.Ldstr,""),il.Create(OpCodes.Br,hint.Next));
+        var setup = AddCallback(list,"WeaponMenu",false,picker);
+        var build = Method(picker,"Build").Body;
+        il = build.GetILProcessor();
+        Insert(il,build.Instructions.Single(i=>IsCall(i,"BuildPanel")).Next,
+            il.Create(OpCodes.Ldsfld,setup),il.Create(OpCodes.Ldarg_0),il.Create(OpCodes.Callvirt,Invoke(setup)));
+
+        var filter = Method(picker,"Filter").Body;
+        var store = filter.Instructions.Single(i=>IsCall(i,"Visible")).Next;
+        if (store.Operand is not VariableDefinition indices || store.OpCode!=OpCodes.Stloc_S)
+            throw new InvalidOperationException("Unknown weapon result list");
+        var refine = AddCallback(list,"GroupWeapons",false,picker,indices.VariableType);
+        il = filter.GetILProcessor();
+        Insert(il,store.Next,il.Create(OpCodes.Ldsfld,refine),il.Create(OpCodes.Ldarg_0),
+            il.Create(OpCodes.Ldloc,indices),il.Create(OpCodes.Callvirt,Invoke(refine)));
+        var title = Method(options,"Title").Body;
+        il = title.GetILProcessor();
+        var first = title.Instructions[0];
+        Insert(il,first,il.Create(OpCodes.Ldarg_0),il.Create(OpCodes.Ldc_I4_5),il.Create(OpCodes.Bne_Un,first),
+            il.Create(OpCodes.Ldstr,"ARAD"),il.Create(OpCodes.Ret));
+
+        var select = AddCallback(list,"SelectMount",true,picker,ts.Int32,ts.Boolean);
+        var close = Method(picker,"Close").Body;
+        first = close.Instructions[0];
+        il = close.GetILProcessor();
+        Insert(il,first,il.Create(OpCodes.Ldarg_1),il.Create(OpCodes.Ldc_I4_0),il.Create(OpCodes.Blt,first),
+            il.Create(OpCodes.Ldsfld,select),il.Create(OpCodes.Ldarg_0),il.Create(OpCodes.Ldarg_1),
+            il.Create(OpCodes.Callvirt,Invoke(select)),il.Create(OpCodes.Brfalse,first),il.Create(OpCodes.Ret));
+        var input = AddCallback(list,"QuantityInput",true,picker,ts.Int32,ts.Boolean);
+        var update = Method(picker,"Update").Body;
+        il = update.GetILProcessor();
+        first = update.Instructions.Single(i=>IsCall(i,"get_frameCount"));
+        // The validity checks jump directly to this instruction.
+        var start = il.Create(OpCodes.Ldsfld,input);
+        foreach (var op in update.Instructions.Where(i=>i.Operand==first)) op.Operand = start;
+        // Reuse only the picker's own navigation keys, scoped to its open modal.
+        var keys = update.Instructions.Where(i=>IsCall(i,"GetKeyDown") &&
+            i.Previous.OpCode.Code is Code.Ldc_I4 or Code.Ldc_I4_S &&
+            Convert.ToInt32(i.Previous.Operand) is 27 or 13 or 271 or 273 or 274).ToArray();
+        if (keys.Length!=5) throw new InvalidOperationException("Unknown picker navigation keys");
+        Insert(il,first,start,il.Create(OpCodes.Ldarg_0),il.Create(OpCodes.Ldc_I4_0),il.Create(OpCodes.Callvirt,Invoke(input)),
+            il.Create(OpCodes.Brfalse,first));
+        foreach (var key in keys)
+        {
+            int code = Convert.ToInt32(key.Previous.Operand);
+            var next = il.Create(OpCodes.Nop);
+            Insert(il,first,il.Create(OpCodes.Ldc_I4,code),il.Create(OpCodes.Call,(MethodReference)key.Operand),
+                il.Create(OpCodes.Brfalse,next),il.Create(OpCodes.Ldsfld,input),il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Ldc_I4,code),il.Create(OpCodes.Callvirt,Invoke(input)),il.Create(OpCodes.Pop),
+                il.Create(OpCodes.Ret),next);
+        }
+        Insert(il,first,il.Create(OpCodes.Ret));
     }
 
     static void RequireEnabled(MethodDefinition method, FieldDefinition enabled)
@@ -141,9 +231,35 @@ static class HangarEdits
         Field(list, "_style").IsAssembly = true;
         var observedInventory = AddField(list, "ObservedInventory", inventory.FieldType, true);
         var observedPlayer = AddField(list, "ObservedPlayer", Field(list, "_player").FieldType, true);
-        var il = postfix.Body.GetILProcessor();
-        Insert(il, postfix.Body.Instructions[0], il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Stsfld, observedInventory),
-            il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Stsfld, observedPlayer));
+        // The Bloom and other roster mods can remove or add buttons in a
+        // later Initialize postfix. Take no snapshot inside that call chain.
+        if (postfix.Body.Instructions.Count(i => IsCall(i, "StartFor")) != 1)
+            throw new InvalidOperationException("Unexpected hangar initialization hook.");
+        var pending = AddField(list, "InventoryPending", list.Module.TypeSystem.Boolean, true);
+        Replace(postfix, il => new[] {
+            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Stsfld, observedInventory),
+            il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Stsfld, observedPlayer),
+            il.Create(OpCodes.Ldc_I4_1), il.Create(OpCodes.Stsfld, pending), il.Create(OpCodes.Ret)
+        });
+
+        // Preserve the original checks and their short circuiting. Report
+        // which prerequisite failed instead of blaming every failure on the grid.
+        var build = Method(list, "Build");
+        var code = build.Body.Instructions;
+        var reason = new VariableDefinition(list.Module.TypeSystem.String);
+        build.Body.Variables.Add(reason);
+        var body = build.Body.GetILProcessor();
+        void ReasonBefore(Instruction at, string message) =>
+            Insert(body, at, body.Create(OpCodes.Ldstr, message), body.Create(OpCodes.Stloc, reason));
+        ReasonBefore(code.First(i => i.OpCode == OpCodes.Ldsfld &&
+            i.Operand is FieldReference f && f.Name == "SelectedType"), "the player or selected aircraft field is unavailable");
+        ReasonBefore(code.Single(i => IsCall(i, "SameButtons")), "aircraft buttons changed after the deferred snapshot");
+        ReasonBefore(code.Single(i => IsCall(i, "IsStockGrid")), "the final aircraft grid or its button components are incompatible");
+        var fallback = code.Single(i => i.OpCode == OpCodes.Ldstr &&
+            Equals(i.Operand, "the inventory does not contain the stock aircraft grid"));
+        fallback.OpCode = OpCodes.Ldloc;
+        fallback.Operand = reason;
+        ExpandBranches(build);
     }
 
     static void StyleWeaponPicker(TypeDefinition picker, TypeDefinition chrome)
@@ -161,6 +277,17 @@ static class HangarEdits
         var bar = Method(chrome, "Scrollbar");
         Set(bar, -12f, -14f);
         Set(bar, -8f, -6f);
+
+        // Place returns immediately for the full browser. Reuse the callout's
+        // canvas bounds for the wider popup even when opened from a dropdown.
+        var place = Method(picker, "Place");
+        Set(place, 600f, 760f);
+        var guard = place.Body.Instructions.First(i => IsCall(i,"get_HasValue")).Next;
+        if (guard.OpCode != OpCodes.Brfalse_S || guard.Next.OpCode != OpCodes.Ldloca_S ||
+            guard.Previous.Previous.Operand is not FieldReference anchor || anchor.Name != "_calloutAnchor")
+            throw new InvalidOperationException("Unexpected weapon popup size guard.");
+        guard.OpCode = OpCodes.Pop;
+        guard.Operand = null;
 
         var panel = Method(picker, "BuildPanel");
         Set(panel, .02f, .18f); // charcoal background, RGB

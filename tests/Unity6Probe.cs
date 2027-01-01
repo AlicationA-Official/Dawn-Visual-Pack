@@ -17,6 +17,7 @@ static class Unity6Probe
     {
         var adapter = AppDomain.CurrentDomain.GetAssemblies().Single(a => a.GetName().Name == "DawnVisualPack.Unity6");
         Check(string.IsNullOrEmpty(adapter.Location) && adapter.GetName().Version == plugin.GetName().Version, "adapter origin");
+        CheckVisualWork(plugin,core,adapter);
         var parent = adapter.GetType("DawnVisualPack.Unity6.VisualPass", true);
         foreach (var method in new[] { "RecordRenderGraph", "Execute" })
             RuntimeHelpers.PrepareMethod(parent.GetMethod(method, All).MethodHandle);
@@ -101,8 +102,10 @@ static class Unity6Probe
         Console.WriteLine("Unity 6: native/low-spec routing, clear/overcast/storm signals, bounds, preserved fog and 30/144 Hz smoothing verified.");
 
         var game = shape.ReturnType.Assembly;
+        CheckAircraftRoster(plugin, hangar, game);
         CheckMountPreview(plugin, hangar, game);
         CheckWeaponStyle(hangar);
+        CheckArmory(plugin,hangar);
         CheckVortices(plugin, core, game);
         CheckCones(plugin, core, game);
         CheckNeuralGraph(plugin);
@@ -110,7 +113,7 @@ static class Unity6Probe
         var simulation = game.GetType("LevelInfo", true).GetMethod("UpdateSimulation", All);
         var generator = new DynamicMethod("Probe", typeof(void), Type.EmptyTypes).GetILGenerator();
         var original = Decode(simulation);
-        var start = original.FindIndex(i => (i.operand as FieldInfo)?.Name == "windRandomRange") - 1;
+        var start = original.FindIndex(i => (i.operand as FieldInfo)?.Name == "conditionsRandomRange") - 1;
         var label = generator.DefineLabel();
         original[start].labels.Add(label);
         var routed = ((IEnumerable<CodeInstruction>)simulationHooks.GetMethod("KeepTimeAndAdvection", All)
@@ -120,7 +123,7 @@ static class Unity6Probe
         int end = routed.FindIndex(i => i.labels.Contains((Label)routed[start+2].operand));
         int Index(string name) => routed.FindIndex(i => (i.operand as MemberInfo)?.Name == name);
         Check(Index("set_NetworktimeOfDay") >= 0 && Index("set_NetworkmoonPhase") < start &&
-            start < Index("RandomWind") && start < Index("RandomWeather") && Index("set_NetworkcloudHeight") == end - 1 &&
+            Index("RandomWind") < Index("InterpolatedSpeed") && Index("InterpolatedSpeed") < Index("UpdateWindHeading") && Index("UpdateWindHeading") < start && start < Index("RandomWeather") && Index("set_NetworkcloudHeight") == end - 1 &&
             end + 2 == Index("volumetricCloudOffset") && Index("set_NetworkvolumetricCloudOffset") > end, "simulation boundaries");
         var feature = game.GetType("NuclearOption.Effects.VolumetricClouds.VolumetricCloudFeature", true);
         CheckShafts(core, adapter, feature, parent);
@@ -129,6 +132,7 @@ static class Unity6Probe
         CheckProfiles(plugin, core, feature, clouds, atmosphere);
         CheckSkyOptics(plugin, feature, clouds, atmosphere);
         CheckWeatherTransitions(plugin, core);
+        CheckRainPanes(plugin, core);
         CheckOcean(plugin, core);
         foreach (var name in new[] { "OnCameraPreCull", "AddRenderPasses" })
             Check(Decode(feature.GetMethod(name, All)).Any(i => i.operand is MethodInfo m &&
@@ -279,6 +283,21 @@ static class Unity6Probe
         float Opening(float dryness,float local,float cover) =>
             (float)gap.Invoke(null,new object[]{dryness,local,cover});
         Check(Opening(.2f,.2f,.5f)==1 && Opening(.2f,.2f,0)==0 && Opening(0,.2f,.5f)==0,"regional cloud openings");
+        float BreakScale(float fraction) => (float)gap.DeclaringType.GetMethod("GapScale", All)
+            .Invoke(null, new object[]{fraction});
+        Check(BreakScale(0)==0 && BreakScale(.20f)>0 && BreakScale(.48f)==1 &&
+            BreakScale(.765f)>0 && BreakScale(.765f)<.3f && BreakScale(.94f)==0,"cloud breaks by cover");
+        var findBreak = plugin.GetType("DawnVisualPack.CloudRenderer", true).GetMethod("FindBreak", All);
+        for (int q=0;q<8;q++)
+        {
+            var inputs = new object[]{938u,q,81920f,64000f};
+            var spot = (UnityEngine.Vector3)findBreak.Invoke(null, inputs);
+            var again = (UnityEngine.Vector3)findBreak.Invoke(null, inputs);
+            Check(spot.x==again.x && spot.y==again.y && spot.z==again.z && Math.Abs(spot.y)<=.201f &&
+                Math.Abs(spot.x)<81920 && Math.Abs(spot.z)<64000 && (spot.x<0)==((q&1)==0) &&
+                (spot.z<0)==((q&2)==0),"stationary cloud break "+q);
+        }
+        Console.WriteLine("Cloud breaks: eight stationary map positions, peak at 48%, disabled in rain passed.");
         float previous = 1;
         for (int i = 0; i <= 100; i++)
         {
@@ -296,6 +315,7 @@ static class Unity6Probe
         var lighting = plugin.GetType("DawnVisualPack.OceanLighting", true);
         CheckWaves(lighting, dressing, core);
         CheckFft(lighting, core);
+        CheckWindSea(lighting);
         var upload = dressing.GetMethod("Upload", All);
         var underlay = Decode(upload).Where(x=>x.opcode==OpCodes.Ldarg_2).ToArray();
         Check(underlay.Length==1 && upload.GetParameters()[1].ParameterType==typeof(float) &&
@@ -309,7 +329,7 @@ static class Unity6Probe
             Check(p.ParameterType == t, "ocean hook " + p.Name);
         }
         var inputs = Decode(upload).Select(i => (i.operand as FieldInfo)?.Name).ToArray();
-        foreach (var name in new[] { "SeaId","Sea2Id","DeepId","DeepGrazingId","ShallowId" })
+        foreach (var name in new[] { "SeaId","Sea2Id","DeepId","DeepGrazingId","ShallowId","ShoreId","FoamTintId","ScatterId" })
             Check(inputs.Contains(name), "ocean baseline " + name);
         foreach (var name in new[] { "OnRelease", "AfterUpload", "Apply", "Refresh", "DropProbe", "Dispose" })
             RuntimeHelpers.PrepareMethod(lighting.GetMethod(name, All).MethodHandle);
@@ -359,18 +379,155 @@ static class Unity6Probe
         Console.WriteLine("Ocean: verified upload and release hooks, 3 probe sizes, sun, night, rain, roughness and depth tint.");
     }
 
+    static void CheckWindSea(Type lighting)
+    {
+        object Run(Type t, string name, params object[] args) => t.GetMethod(name, All).Invoke(null,args);
+        var history = lighting.Assembly.GetType("DawnVisualPack.OceanWind",true);
+        var state = Activator.CreateInstance(history,true);
+        var advance = (Action<float,float,float,float,float>)history.GetMethod("Advance",All)
+            .CreateDelegate(typeof(Action<float,float,float,float,float>),state);
+        var headings = (float[])history.GetField("Heading",All).GetValue(state);
+        var weights = (float[])history.GetField("Weight",All).GetValue(state);
+        float Gust() => (float)history.GetProperty("Gust",All).GetValue(state);
+        advance(10,0,0,0,.1f);
+        advance(0,0,0,0,.1f);
+        Check(headings.All(x=>Math.Abs(x-90)<.01f) && Gust()==0,"lull holds previous wind");
+        for (int step=1; step<=600; step++)
+        {
+            var old = (float[])headings.Clone();
+            advance(0,15,2,1,.05f);
+            for (int i=0; i<16; i++)
+                Check(weights[i]>=0 && weights[i]<=1 && (old[i]==headings[i] || weights[i]==0),
+                    "change analytic heading only at zero amplitude");
+            Check(weights.Take(7).Sum()>4.5f,"retain long swell during handover");
+            if(step==220) Check(headings.Take(7).Distinct().Count()==2,"old and new swell overlap");
+        }
+        Check(headings.All(x=>x==0) && weights.All(x=>x==1) && Gust()>.9f,"new swell established");
+        for(int i=0; i<310; i++) advance(0,-15,0,0,.1f);
+        Check(headings.All(x=>Math.Abs(x)==180) && Gust()<.001f,"wind reversal and gust decay");
+        float Foam(float gust) => (float)Run(lighting,"WindFoam",.22f,4f,.55f,gust);
+        Check(Foam(0)<Foam(1) && Foam(1)<=.34f && (float)Run(lighting,"WindFoam",0f,4f,0f,1f)==0,
+            "turbulent whitecaps respect limits and slider");
+        float Radius(float storm) => (float)Run(lighting,"OuterRadius",9f,19f,storm);
+        Check(Radius(1)>Radius(0) && Radius(0)>19f && (float)Run(lighting,"OuterRadius",0f,0f,1f)==0,
+            "ship shelter falloff");
+        Check((float)Run(lighting,"Spread",80f,new float[]{12f},0)==92f,"unmodified heading fallback");
+
+        var type=lighting.Assembly.GetType("DawnVisualPack.OceanFft",true);
+        var grid=Activator.CreateInstance(type,true);
+        var sample=(Action<float,float,float,float,float,float>)type.GetMethod("Generate",All)
+            .CreateDelegate(typeof(Action<float,float,float,float,float,float>),grid);
+        var h=(float[])type.GetProperty("Height",All).GetValue(grid);
+        (double direction,double rough) Measure()
+        {
+            double x=0,z=0,rough=0;
+            for (int j=1;j<127;j++)
+            for (int k=1;k<127;k++)
+            {
+                int i=j*128+k;
+                x+=Math.Pow(h[i+1]-h[i-1],2);
+                z+=Math.Pow(h[i+128]-h[i-128],2);
+                rough+=Math.Pow(h[i+1]+h[i-1]+h[i+128]+h[i-128]-4*h[i],2);
+            }
+            return (x/z,rough);
+        }
+        // Rewind from 1 to 0 for independent seas with identical phases.
+        (double direction,double rough) Sea(float speed,float gust)
+        {
+            sample(1,1,0,256,speed,gust);
+            sample(0,1,0,256,speed,gust);
+            return Measure();
+        }
+        var calm=Sea(3.5f,0);
+        var strong=Sea(22,0);
+        var squall=Sea(22,1);
+        Check(strong.direction>calm.direction && strong.rough<calm.rough &&
+            squall.rough>strong.rough && squall.direction>3,"strong wind alignment and turbulent chop");
+        var start=(float[])h.Clone();
+        sample(0,0,1,256,22,1);
+        Check(h.SequenceEqual(start),"paused sea keeps phase and direction");
+        sample(1,0,1,256,22,1);
+        double early=Measure().direction;
+        sample(45,0,1,256,22,1);
+        double late=Measure().direction;
+        Check(early>1 && late<.4,"retain then replace the old FFT heading");
+        float[] Turn(int hz)
+        {
+            Sea(22,1);
+            for(int i=1;i<=6*hz;i++) sample((float)i/hz,0,1,256,22,1);
+            return (float[])h.Clone();
+        }
+        Check(Turn(10).Zip(Turn(30),(a,b)=>Math.Abs(a-b)).Max()<.0001f,"10/30 Hz sea history");
+        var mask=(byte[])type.GetField("Crests",All).GetValue(grid);
+        Check(mask.Length==640*128,"5:1 water streak sampler compensation");
+        int visible=0, longest=0;
+        for(int frame=0; frame<12; frame++)
+        {
+            float angle=(frame/3)*MathF.PI/2;
+            sample(50+frame*8,MathF.Cos(angle),MathF.Sin(angle),256,22,1);
+            for(int z=0; z<128; z++)
+            {
+                int horizontal=0, vertical=0;
+                for(int x=0; x<128; x++)
+                {
+                    int index=z*640+x;
+                    byte m=mask[index];
+                    for(int copy=1;copy<5;copy++)
+                        Check(m==mask[index+copy*128],"periodic crest mask");
+                    if (m>158)
+                    {
+                        int i=z*128+x;
+                        float adjacent=h[z*128+((x-1)&127)]+h[z*128+((x+1)&127)]
+                            +h[((z-1)&127)*128+x]+h[((z+1)&127)*128+x];
+                        Check(h[i]>0 && 4*h[i]>adjacent,"whitecaps restricted to convex peaks");
+                        visible++;
+                    }
+                    horizontal = m>158 ? horizontal+1 : 0;
+                    vertical = mask[x*640+z]>158 ? vertical+1 : 0;
+                    longest=Math.Max(longest,Math.Max(horizontal,vertical));
+                }
+            }
+        }
+        float fraction=visible/(12f*128*128);
+        Check(fraction>.005f && fraction<.16f && longest<64,"broken crest coverage");
+        float Light(float sunY,float power,float cloud,float rain,float fog,float storm) =>
+            (float)Run(lighting,"SurfaceLight",sunY,power,cloud,rain,fog,storm);
+        float Reflect(float light,float height)=>(float)Run(lighting,"ReflectionScale",light,height);
+        float Shore(float light,float height)=>(float)Run(lighting,"ShoreOpacity",light,height);
+        float Crest(float foam,float height)=>(float)Run(lighting,"CrestStrength",foam,height);
+        float clear = Light(.7f,1,.25f,0,0,0), overcast = Light(.7f,1,1,0,0,0);
+        Check(clear==1 && Reflect(clear,4000)==1 && Shore(clear,0)<.5f && Shore(clear,250)==Shore(clear,0) &&
+              Shore(clear,1100)==1 && Shore(clear,4000)==1, "daylight coast range");
+        float last = Shore(clear,0);
+        for (int altitude=0; altitude<=1200; altitude+=5)
+        {
+            float current = Shore(clear,altitude);
+            Check(current>=last && current-last<.005f, "smooth coastal fade");
+            last = current;
+        }
+        foreach (float dim in new[] { overcast, Light(.7f,1,0,1,0,0), Light(.7f,1,0,0,1,0),
+            Light(.7f,1,0,0,0,1), Light(-.2f,1,0,0,0,0), Light(.7f,0,0,0,0,0) })
+            Check(Reflect(dim,0)<.31f && Reflect(dim,1432)<Reflect(dim,0) && Reflect(dim,4000)<Reflect(dim,1432)
+                && Shore(dim,0)>.90f && Shore(dim,1100)==1, "dim water at all altitudes");
+        Check(Crest(0,0)==0 && Crest(.34f,4000)<Crest(.34f,0),"aerial crest attenuation");
+        Console.WriteLine($"Ocean crest mask: {fraction:P2} above threshold, longest axial run {longest}/128. Shore opacity {Shore(clear,250):F2} to {Shore(clear,1100):F2}. Overcast reflection x{Reflect(overcast,0):F3}, storm at 1432 m x{Reflect(0,1432):F3}.");
+        Console.WriteLine($"Ocean III: slope X/Z weak {calm.direction:F2}, strong {strong.direction:F2}, turbulent {squall.direction:F2}, after 90 deg turn 1s {early:F2}, 45s {late:F2}. Chop energy x{squall.rough/strong.rough:F2}. Swell, foam, shelter and 10/30 Hz passed.");
+    }
+
     static void CheckFft(Type lighting, Assembly core)
     {
         var t=lighting.Assembly.GetType("DawnVisualPack.OceanFft",true);
         var fft=Activator.CreateInstance(t,true);
-        var generate=(Action<float,float,float,float>)t.GetMethod("Generate",All)
-            .CreateDelegate(typeof(Action<float,float,float,float>),fft);
+        var sample=(Action<float,float,float,float,float,float>)t.GetMethod("Generate",All)
+            .CreateDelegate(typeof(Action<float,float,float,float,float,float>),fft);
+        void generate(float seconds,float x,float z,float tile) => sample(seconds,x,z,tile,15f,.25f);
         const int n=128;
         generate(0,1,0,256);
         var h=(float[])t.GetProperty("Height",All).GetValue(fft);
         var data=(byte[])t.GetField("Pixels",All).GetValue(fft);
         Check(h.Length==n*n && data.Length==4*n*n,"wave grid");
         var initial=(float[])h.Clone();
+        var initialMask=(byte[])((byte[])t.GetField("Crests",All).GetValue(fft)).Clone();
         var imaginary=(float[])t.GetField("im",All).GetValue(fft);
         Check(imaginary.All(x=>Math.Abs(x)<1e-4) && Math.Abs(h.Average())<1e-6,"real surface without DC drift");
         double rms=Math.Sqrt(h.Average(x=>x*x));
@@ -399,12 +556,27 @@ static class Unity6Probe
         Console.WriteLine($"Ocean FFT: along-wind / crosswind slope energy {east/north:F2}, forward travel passed.");
         double step=Math.Sqrt(h.Select((v,i)=>(v-initial[i])*(v-initial[i])).Average());
         Check(step>.001 && step<.07,"wave evolution");
-        generate(0,0,1,256);
+        generate(.01f,0,1,256);
         Check(h.Select((v,i)=>Math.Abs(v-initial[i])).Average()>.1f,"wind rotates spectral energy");
         generate(0,1,0,256);
         Check(h.SequenceEqual(initial),"deterministic waves");
         var layer=(Func<float,float,float,float,float,float,UnityEngine.Vector4>)lighting.GetMethod("Layer",All)
             .CreateDelegate(typeof(Func<float,float,float,float,float,float,UnityEngine.Vector4>));
+        var crest=(Func<UnityEngine.Vector4,UnityEngine.Vector4>)lighting.GetMethod("CrestLayer",All)
+            .CreateDelegate(typeof(Func<UnityEngine.Vector4,UnityEngine.Vector4>));
+        foreach(float tile in new[]{185.6f,197.2f,256f,313.6f})
+        foreach(int baseX in new[]{-40960,-2048,0,20480})
+        foreach(int baseZ in new[]{-2048,0,8192})
+        {
+            // Emulate the pixel shader's U*0.2 plus offset, at one fixed
+            // world position before and after the camera crosses an anchor.
+            var a=layer(baseX,baseZ,1,0,tile,1);
+            var b=crest(layer(baseX+2048,baseZ-2048,1,0,tile,1));
+            double du=(b.x+.2*(1050-2048)*b.z)*5-(a.x+1050*a.z);
+            double dv=b.y+(-1060+2048)*b.z-(a.y-1060*a.z);
+            Check(Math.Abs(du-Math.Round(du))<.00001 && Math.Abs(dv-Math.Round(dv))<.00001,
+                "crest and height UVs remain registered across anchor changes");
+        }
         foreach(var axis in new[]{(1f,0f),(.7648422f,-.6442177f),(.8775826f,.4794255f)})
         {
             var p=layer(-2048,4096,axis.Item1,axis.Item2,197.2f,1);
@@ -438,12 +610,13 @@ static class Unity6Probe
         timer.Stop();
         Check(alloc==0,"steady FFT arrays");
         var request=t.GetMethod("Request",All);
-        object[] args={0f,1f,0f,256f};
+        object[] args={0f,1f,0f,256f,15f,.25f};
         Check((bool)request.Invoke(fft,args) && !(bool)request.Invoke(fft,args),"single outstanding FFT");
         Check(System.Threading.SpinWait.SpinUntil(()=>(bool)t.GetProperty("Ready",All).GetValue(fft),3000),
             "wave worker");
         t.GetMethod("CheckResult",All).Invoke(fft,null);
         Check(h.SequenceEqual(initial),"worker reproducibility");
+        Check(initialMask.SequenceEqual((byte[])t.GetField("Crests",All).GetValue(fft)),"worker publishes matching foam");
         Console.WriteLine($"Ocean FFT: RMS {rms:F3}, dt RMS {step:F4}, {timer.Elapsed.TotalMilliseconds/100:F3} ms/grid offline, {alloc} bytes in 100 transforms. Height, normals, worker, shader and anchor passed.");
     }
 
@@ -489,10 +662,13 @@ static class Unity6Probe
             var calls = patched.Select(c => c.operand).OfType<MethodInfo>().Where(m => m.DeclaringType == lighting).ToArray();
             Check(calls.Count(m => m.Name == "Wavelength") == (method == "Drive" ? 2 : 1), "stable ocean anchor");
             if (method == "Drive")
-                foreach (string name in new[] { "SeaEase","Amplitudes","Spread" })
+                foreach (string name in new[] { "SeaEase","Amplitudes","Spread","SurfaceWind","SurfaceFallback" })
                     Check(calls.Count(m => m.Name == name) == 1, "wave hook " + name);
             foreach (var call in calls) RuntimeHelpers.PrepareMethod(call.MethodHandle);
         }
+        foreach(float speed in new[]{0f,3.61f,12f,21f})
+            Check((float)Run(lighting,"SurfaceWind",speed,1f,1f)==speed &&
+                (float)Run(lighting,"SurfaceFallback",speed,1f)==speed,"sea uses physical wind even during rain");
         double Length(int i,float scale) => (double)Run(lighting,"ScaledLength",i,scale);
         for(int i = 0; i < 16; i++)
         {
@@ -526,6 +702,50 @@ static class Unity6Probe
         Console.WriteLine($"Ocean II: wave hooks, anchor, 30/144 Hz, height cap and tint passed. Foam input {calm:F4} to {storm:F4}.");
     }
 
+    static void CheckVisualWork(Assembly plugin, Assembly core, Assembly adapter)
+    {
+        var native = plugin.GetType("DawnVisualPack.NativePerformance",true);
+        bool Reuse(float x, float z, int snap=8, int size=256) =>
+            (bool)native.GetMethod("Reuse",All).Invoke(null,new object[]{x,z,-1,0,snap,size});
+        Check(Reuse(-10,-2) && Reuse(1.99f,9.99f) && !Reuse(-10.01f,0) && !Reuse(-1,10) &&
+            !Reuse(0,0,0) && !Reuse(-1,0,8,48) && !Reuse(float.NaN,0), "detail snap edges");
+        foreach (var (type, method) in new[] {
+            ("Weather.Visuals.SunShaftsPass","OnBeginCamera"), ("Weather.Visuals.CanopyDropletSim","Update"),
+            ("Immersion.Visuals.WorldDetailPlacement","CacheRoads"), ("Immersion.Visuals.Vapour","Tick"),
+            ("Weather.Visuals.SeaSpray","Tick"), ("Immersion.Visuals.DustWake","Tick"),
+            ("Effects.NightVision.NightVisionLook","Scan") })
+        {
+            var target = core.GetType("BoscaliSummer.Features."+type,true).GetMethod(method,All);
+            RuntimeHelpers.PrepareMethod(target.MethodHandle);
+            if (method != "OnBeginCamera")
+                Check(Decode(target).Any(c => (c.operand as MethodInfo)?.DeclaringType?.Name=="VisualWork"),type);
+        }
+        var api = adapter.GetType("DawnVisualPack.Unity6.VisualWork",true);
+        var sort = api.GetMethod("SortHeat",All);
+        var lt = sort.GetParameters()[0].ParameterType;
+        var tuple = lt.GetGenericArguments()[0];
+        var rng = new Random(650);
+        foreach (int n in new[]{96,129,2048})
+        {
+            var list = (System.Collections.IList)Activator.CreateInstance(lt);
+            var original = new List<float>();
+            for (int i=0;i<n;i++)
+            {
+                float distance = rng.Next(n);
+                original.Add(distance);
+                list.Add(Activator.CreateInstance(tuple,new object[]{distance,null,0f}));
+            }
+            sort.Invoke(null,new object[]{list,null});
+            original.Sort();
+            for (int i=0;i<40;i++) Check((float)tuple.GetField("Item1").GetValue(list[i]) == original[i],"thermal order");
+        }
+        float Pane(float rain,float speed,float snow,float melt) =>
+            (float)api.GetMethod("PaneInterval",All).Invoke(null,new object[]{rain,speed,snow,melt});
+        Check(Pane(.1f,.2f,0,0)==.05f && Pane(.3f,0,0,0)==1f/30 &&
+            Pane(.1f,.4f,0,0)==1f/30 && Pane(.1f,0,1,0)==1f/30 && Pane(0,0,0,1)==1f/30,"rain cadence");
+        Console.WriteLine("Visual work: detail boundaries, embedded hooks, pane intervals and thermal nearest 40 verified.");
+    }
+
     static void CheckCloudPerformance(Assembly plugin, Type feature, Type clouds)
     {
         var pass = feature.GetNestedType("CloudPass", All);
@@ -538,6 +758,16 @@ static class Unity6Probe
         float Period(object m, float t, bool main = true, bool stable = true)
             => (float)Call("ShadowPeriod", m, t, main, stable);
         bool Near(float a, float b) => Math.Abs(a-b) < 0.0001f;
+        float View(bool main=false, bool aux=true, float fov=60, int w=640, float h=-2000, float step=25) =>
+            (float)Call("ViewStep",fast,main,aux,fov,w,640,h,2000f,step,0f);
+        var edgeMode = plugin.GetType("DawnVisualPack.CloudEdgeMode",true);
+        int Grid(int n, string label="均衡", bool small=true, float scale=1.4f) =>
+            (int)Call("ViewSpacing",n,Enum.Parse(edgeMode,label),false,small,scale,fast);
+        Check(Grid(4)==6 && Grid(7)==8 && Grid(12)==12 && Grid(4,"原版")==4 &&
+            Grid(4,small:false)==4 && Grid(4,scale:1.1f)==4, "auxiliary cloud grid");
+        Check(Near(View(),1.5425f) && Near(View(main:true),1.4375f) &&
+            View(aux:false)==1 && View(fov:30)==1 && View(w:1920)==1 && View(h:0)==1 &&
+            Near(View(step:55),60f/55f) && View(step:60)==1, "camera ray step");
         Check(Step(stock,-5000) == 1 && Step(fast,-5000,main:false) == 1 &&
             Step(fast,300) == 1 && Step(fast,-250) == 1 && Step(fast,2250) == 1 &&
             Near(Step(balanced,-2000),1.18f) && Near(Step(fast,4000),1.35f) &&
@@ -678,11 +908,44 @@ static class Unity6Probe
         Console.WriteLine("Cloud profiling: 6 native pass sites, real IL guards, delayed view isolation, paired steps, depth grids, shadow timing and empty GPU results passed.");
     }
 
+    static void CheckRainPanes(Assembly plugin, Assembly core)
+    {
+        const string ns = "BoscaliSummer.Features.Weather.";
+        var filter = plugin.GetType("DawnVisualPack.CanopyRainFilter", true);
+        var resolve = core.GetType(ns + "Visuals.CanopyGlassResolver", true).GetMethod("Resolve", All);
+        var orig = core.GetType(ns + "Domain.CanopyScoring", true).GetMethod("ScoreSurface", All);
+        var code = ((IEnumerable<CodeInstruction>)filter.GetMethod("FilterPanes", All)
+            .Invoke(null, new object[] { Decode(resolve, true) })).ToList();
+        var score = filter.GetMethod("ScorePane", All);
+        int pos = code.FindIndex(i => i.Calls(score));
+        Check(pos >= 2 && !code.Any(i => i.Calls(orig)) && code[pos-2].opcode == OpCodes.Ldloc_3 &&
+            code[pos-1].opcode == OpCodes.Ldloc_S && Convert.ToInt32(code[pos-1].operand) == 5, "rain resolver inputs");
+        var locals = resolve.GetMethodBody().LocalVariables;
+        Check(locals[3].LocalType == score.GetParameters()[6].ParameterType &&
+            locals[5].LocalType == score.GetParameters()[7].ParameterType, "rain mesh types");
+        RuntimeHelpers.PrepareMethod(score.MethodHandle);
+        bool Pane(string obj, string mesh, string mat, string shader = "Shader Graphs/glass") =>
+            (bool)filter.GetMethod("ExteriorPane", All).Invoke(null, new object[] {obj, mesh, mat, shader});
+        int Original(string obj, string mat) => (int)orig.Invoke(null, new object[] {
+            obj, mat, "Shader Graphs/glass", true, 0.5f, 0.3f });
+        Check(Original("tacScreen","Glass") > 0 && Original("Glass","Glass") > 0, "old false positives");
+        foreach (var name in new[] { "tacScreen", "targetScreen", "Touchscreen_off", "InstrumentGlass",
+            "MFD_L", "Gauges", "HUD", "Display_R", "Mirror", "PanelGlass", "WindscreenDisplay" })
+            Check(!Pane(name, "Quad", "Canopy") && !Pane("canopy", name, "Glass") &&
+                !Pane("canopy", "Quad", name) && !Pane("canopy", "Quad", "Glass", name), name);
+        Check(!Pane("Glass","Quad","Glass") && !Pane("cockpit_int","cockpit_int","Transparent"), "generic glass");
+        foreach (var name in new[] { "canopyGlass_F_interior", "door_glass_L", "cockpitWindowGlass_int",
+            "Windscreen", "WINDSHIELD", "nose_glass_int", "wall_L_windows", "glass_cockpit_int" })
+            Check(Pane(name,"Pane","Glass") && Original(name,"Glass") > 0, name);
+        Check(Pane("glass_int","cargoJet1_glass_int","CargoJet1_glass_int"), "cargo glazing");
+        Console.WriteLine("Canopy rain: original false positives reproduced, resolver, displays and exterior panes passed.");
+    }
+
     static void CheckWeatherTransitions(Assembly plugin, Assembly core)
     {
         Check(Enum.GetNames(plugin.GetType("DawnVisualPack.WeatherCommand", true)).SequenceEqual(new[] {
-            "无", "继续任务天气", "重生成云层", "晴朗", "晴间积云", "阴天", "持续降雨", "雷暴", "海雾", "锋面过境"
-        }), "seven selectable weather presets");
+            "无", "继续任务天气", "重生成云层", "晴朗", "少云", "多云", "阴天", "持续降雨", "雷暴", "海雾", "锋面过境"
+        }), "eight selectable weather presets");
         const string prefix = "BoscaliSummer.Features.Weather.";
         var speed = core.GetType(prefix + "Domain.TapePace", true).GetMethod("Speed", All);
         float Speed(int pace, float wind) => (float)speed.Invoke(null, new object[] { pace, wind });
@@ -724,7 +987,7 @@ static class Unity6Probe
             int n = code.FindIndex(i => i.opcode == OpCodes.Stfld && (i.operand as FieldInfo)?.Name == name);
             Check(n > 0 && Equals(code[n - 1].operand, 0f), "glass " + name);
         }
-        Console.WriteLine($"Weather: 7 presets, pace 3 at 4 m/s wind = {Speed(3, 4f):F2} m/s, 30/144 Hz, pause, hitch and frost removal passed.");
+        Console.WriteLine($"Weather: 8 presets, pace 3 at 4 m/s wind = {Speed(3, 4f):F2} m/s, 30/144 Hz, pause, hitch and frost removal passed.");
     }
 
     static void CheckProfiles(Assembly plugin, Assembly core, Type feature, Type clouds, Type atmosphere)
@@ -752,7 +1015,7 @@ static class Unity6Probe
         float Value(object obj, string name) => (float)obj.GetType().GetField(name,All).GetValue(obj);
         var eye = Spawn("HurricaneEye");
         Check(Value(Point(eye,1500),"RainRate") == 0 && Value(Point(eye,15000),"RainRate") > 8,"eye and wall");
-        foreach (byte id in new byte[]{0,7,28,34,44})
+        foreach (byte id in new byte[]{0,7,17,28,34,44})
         {
             var clean = Run("CleanKey",eye,id);
             Check((bool)Run("Fixed",clean) && !(bool)keyType.GetProperty("HasAnchor",All).GetValue(clean),"scenario reset");
@@ -772,6 +1035,9 @@ static class Unity6Probe
         Check((bool)keyType.GetProperty("Dynamic",All).GetValue(front[1]),"moving front");
         Check(Value(Point(Spawn("SeaFog"),1500),"VisibilityKm") <= 1.8f &&
             Value(Point(Spawn("MountainWave"),1500),"RainRate") == 0,"fog and wave");
+        var native = plugin.GetType("DawnVisualPack.NativePerformance",true);
+        VerifyVaporPatch(feature.Assembly.GetType("VaporEffect",true).GetMethod("FixedUpdate",All),native.GetMethod("ShareMotion",All));
+        VerifyVaporPatch(feature.Assembly.GetType("VaporEmitter",true).GetMethod("Emit",All),native.GetMethod("FilterVapor",All));
         foreach (var pair in new[]{ (profiles,"Lightning",manager.GetMethod("UpdateRainSystems",All)),
             (clouds,"SelectQuality",feature.GetMethod("ResolveQualitySettings",All)),
             (atmosphere,"SkyMaterial",feature.Assembly.GetType("LevelInfo",true).GetMethod("ApplyVolumetricWeatherAtmosphere",All)) })
@@ -796,7 +1062,14 @@ static class Unity6Probe
                 Step(12,false) == 12, "per-view spacing " + label);
         }
         Console.WriteLine("Weather rendering: separate simulation, cloud and atmosphere hooks, sky input, primary and auxiliary depth spacing verified.");
+        var windLink=plugin.GetType("DawnVisualPack.MissionWind",true);
+        var levelType=manager.GetMethod("WriteNative",All).GetParameters()[0].ParameterType;
         foreach (var (owner,hook,target) in new[] {
+            (windLink,"Loaded",levelType.GetMethod("LoadEnvironment",All)),
+            (windLink,"Capture",manager.GetMethod("CaptureBaseline",All)),
+            (windLink,"Targets",manager.GetMethod("UpdateNativeTargets",All)),
+            (windLink,"Write",manager.GetMethod("WriteNative",All)),
+            (windLink,"Restore",manager.GetMethod("RestoreNativeWeather",All)),
             (clouds,"ShapeOpenings",feature.GetMethod("SelectNearestDisruptions",All)),
             (profiles,"TimedSample",fieldType.GetMethod("Sample",All)),
             (profiles,"SharedTargets",Domain("NativeWeather").GetMethod("Client",All)),
@@ -816,11 +1089,11 @@ static class Unity6Probe
             }
             RuntimeHelpers.PrepareMethod(method.MethodHandle);
         }
-        Console.WriteLine("Weather profiles: 5 preset resets, real field samples, dry transition, hurricane, fog, wave, front, quality and lightning hooks verified.");
+        Console.WriteLine("Weather profiles: 6 preset resets, real field samples, dry transition, hurricane, fog, wave, front, quality and lightning hooks verified.");
         var rounds = plugin.GetType("DawnVisualPack.WeatherRounds", true);
-        object Auto(uint seed, byte regime, bool moving = true, float epoch = 0f) =>
+        object Auto(uint seed, byte regime, bool moving = true, float epoch = 0f, float speed = 11.475f) =>
             Activator.CreateInstance(keyType, All, null, new object[] { seed, epoch, moving, regime, (byte)0,
-                (byte)0, false, 0f, 0f, (byte)255, (byte)255, 1800f, 203f, 161501f, 11.475f, 0f, 0f, 0f, (byte)0 }, null);
+                (byte)0, false, 0f, 0f, (byte)255, (byte)255, 1800f, 203f, 161501f, speed, 0f, 0f, 0f, (byte)0 }, null);
         object At(object k, float t) => Activator.CreateInstance(rounds, All, null, new object[]{k,t}, null);
         int Read(object round, string member) => (int)rounds.GetField(member,All).GetValue(round);
         object Sky(object round) => rounds.GetMethod("Sky",All).Invoke(round, new object[]{0.05f,0.88f});
@@ -848,6 +1121,39 @@ static class Unity6Probe
             }
             Check(now == (table+1)*38010, "full table length");
         }
+        // Sample in mission seconds, including crossovers during each transition.
+        var global = rounds.GetField("Global", All);
+        float overcastStart = (float)rounds.GetField("OvercastStart", All).GetRawConstantValue();
+        float stormStart = (float)rounds.GetField("StormStart", All).GetRawConstantValue();
+        var bandSamples = new int[3];
+        int tableSamples = 38010 / 5, sampleCount = 0;
+        for (uint seed = 0; seed < 10; seed++)
+        {
+            var scheduleKey = Auto(unchecked(seed * 2654435761u), (byte)(seed % 7), speed: 5f + 3.5f * seed);
+            for (int table = 0; table < 3; table++)
+            {
+                int good = 0, severe = 0;
+                int start = table * 38010;
+                for (float t = start + 2.5f; t < start + 38010; t += 5f)
+                {
+                    float value = (float)global.GetValue(At(scheduleKey,t));
+                    if (value < overcastStart) good++;
+                    else if (value >= stormStart) severe++;
+                }
+                double goodShare = (double)good / tableSamples;
+                double severeAmongBad = (double)severe / (tableSamples - good);
+                Check(Math.Abs(goodShare - .618) < .014 && Math.Abs(severeAmongBad - .382) < .03,
+                    $"weather time shares for seed {seed}, table {table}: good {goodShare:P2}, severe among bad {severeAmongBad:P2}");
+                bandSamples[0] += good;
+                bandSamples[1] += tableSamples - good - severe;
+                bandSamples[2] += severe;
+                sampleCount += tableSamples;
+            }
+        }
+        Check(Math.Abs((double)bandSamples[0] / sampleCount - .618) < .006 &&
+            Math.Abs((double)bandSamples[2] / (bandSamples[1] + bandSamples[2]) - .382) < .012,
+            "long-run weather time shares");
+        Console.WriteLine($"Weather time shares across 30 tables: good {(double)bandSamples[0]/sampleCount:P2}, moderate {(double)bandSamples[1]/sampleCount:P2}, severe {(double)bandSamples[2]/sampleCount:P2}.");
         void Prepare(object k, float t) => fieldType.GetMethod("Build",All).Invoke(field,
             new object[]{ k,t,81920f,81920f,12f,1f,true });
         var baseline = Activator.CreateInstance(Domain("NativeBaseline"), All, null, new object[] {
@@ -904,6 +1210,71 @@ static class Unity6Probe
                 sky.Equals(Sky(At(autoKey,45f))), "stable return, global sky and local differences");
         }
         Check(dry > 0 && wet > 0 && stormCount > 0, "weather range");
+        var settings=rounds.GetField("Settings",All);
+        void Configure(float random,float intensity,float speed=0f)
+        {
+            settings.SetValue(null,Activator.CreateInstance(settings.FieldType,All,null,
+                new object[]{random,intensity,1800f,speed,.12f},null));
+        }
+        try
+        {
+            var pins=new byte[]{0,7,17,28,44};
+            for(int i=0;i<5;i++)
+            {
+                Configure(0,i/5f);
+                var startRound=At(automatic,0f);
+                Check(startRound.Equals(At(automatic,200000f)) && Read(startRound,"End")==int.MaxValue &&
+                    (float)rounds.GetProperty("NativeConditions",All).GetValue(startRound)==i/5f,
+                    "zero random locks native slot "+i);
+                Prepare(automatic,4000);
+                var point=Timed(0,0);
+                float cover=(float)Run("Coverage",pins[i]);
+                Check(cover==new[]{0f,.20f,.48f,.765f,1f}[i],"revised cloud fraction "+i);
+                var autoSky=Sky(startRound);
+                var manualSky=Activator.CreateInstance(autoSky.GetType());
+                manualSky.GetType().GetMethod("Command",All).Invoke(manualSky,new[]{Run("CleanKey",eye,pins[i])});
+                Check(Value(manualSky,"Cover")==cover,"manual cloud cover "+i);
+                if (i>=1 && i<=3)
+                    Check(Math.Abs(Value(autoSky,"Depth")-Value(manualSky,"Depth"))<1f,"matching dry cloud thickness "+i);
+                if(i==1) Check(Value(autoSky,"Depth")<750f && Value(autoSky,"Tall")==0,"thin fair clouds");
+                Check(Math.Abs(Value(point,"SkyCover")-cover)<.001f &&
+                    Math.Abs(Value(Sky(startRound),"Cover")-cover)<.001f &&
+                    Value(point,"NativeDeck")== (i==3 ? 2000f : 1800f) && Value(Timed(45000,-27000),"SkyCover")==Value(point,"SkyCover") &&
+                    (Value(point,"RainRate")>0)==(i==4),"native weather at fixed slot "+i);
+                Check(Math.Min(4,(int)((float)Run("NativePin",pins[i])*5))==i,"native pin "+i);
+                float speed=(float)rounds.GetProperty("WindSpeed",All).GetValue(startRound);
+                Check(i==4 ? speed>20 : i==0 ? speed==0 : speed<4,"calm mission wind response "+i);
+            }
+            foreach (var (random,basis) in new[]{(.01f,298),(.25f,240),(.5f,180),(.75f,120),(1f,60)})
+            {
+                Configure(random,1f,3.61f);
+                int elapsed=0;
+                var extras=new HashSet<int>();
+                for(int i=0;i<181;i++)
+                {
+                    var r=At(automatic,elapsed);
+                    int end=Read(r,"End");
+                    if (i>=2)
+                    {
+                        float nativeConditions=(float)rounds.GetProperty("NativeConditions",All).GetValue(r);
+                        Check((nativeConditions>=.6f)==(Value(r,"Global")>=overcastStart) &&
+                            (nativeConditions>=.8f)==(Value(r,"Global")>=stormStart),"native weather bin");
+                    }
+                    Check(Read(r,"Start")==elapsed && Read(r,"Index")==i && extras.Add(end-elapsed-basis),
+                        "mission duration table");
+                    Check(Math.Abs(Value(At(automatic,end-.05f),"Global")-Value(At(automatic,end),"Global"))<.0001f,
+                        "weather continuity even at short durations");
+                    elapsed=end;
+                }
+                Check(extras.Min()==0 && extras.Max()==180 && elapsed==181*(basis+90) &&
+                    Read(At(automatic,elapsed),"Index")==181,"mission timing "+random);
+            }
+            float Force(float baseline,float gain)=>(float)windLink.GetMethod("Speed",All).Invoke(null,
+                new object[]{baseline,1f,1f,1f,gain});
+            Check(Force(0,.5f)==21 && Force(27,.5f)==27 && Force(3,0)==3,"weather wind response");
+            Console.WriteLine("Mission link: 5 stock slots, locked weather, 905 timed rounds, native wind and sea source passed.");
+        }
+        finally { settings.SetValue(null,null); }
         Console.WriteLine($"Weather rounds: 362 boundaries, pause, late join, manual commands, 500m transects, dry={dry}, wet={wet}, electric={stormCount} passed.");
     }
 
@@ -1098,6 +1469,108 @@ static class Unity6Probe
         Console.WriteLine("Unity 6 neural: four URP patch signatures, two graph passes, sizing, post-process and final blit order verified.");
     }
 
+    static void CheckArmory(Assembly plugin,Assembly hangar)
+    {
+        var armory=plugin.GetType("DawnVisualPack.HangarArmory",true);
+        var picker=hangar.GetType("UIPlus.Hangar.WeaponPicker",true);
+        var opt=picker.GetNestedType("Option",All);
+        object Run(string method,params object[] args) => armory.GetMethod(method,All).Invoke(null,args);
+        foreach (var (name,callback) in new[]{("Build","WeaponMenu"),("PlaceBrowser","FullWeaponLayout"),
+            ("Filter","GroupWeapons"),("Close","SelectMount"),("Update","QuantityInput")})
+        {
+            var m=picker.GetMethod(name,All);
+            RuntimeHelpers.PrepareMethod(m.MethodHandle);
+            Check(Decode(m).Any(i=>(i.operand as FieldInfo)?.Name==callback),"armory routing "+name);
+        }
+        foreach (string name in new[]{"Build","Full","LayoutTabs","BuildFooter","RefreshFooter","Select",
+            "Apply","DrawChoices","DrawCompactChoices","Confirm","Cancel","InputMenu"})
+            RuntimeHelpers.PrepareMethod(armory.GetMethod(name,All).MethodHandle);
+        var place=picker.GetMethod("Place",All);
+        RuntimeHelpers.PrepareMethod(place.MethodHandle);
+        Check(Decode(place).Any(i=>Equals(i.operand,760f)),"compact panel width");
+        string Caption(params (int,string,bool)[] rows) => (string)Run("CompactDetail",(object)rows);
+        Check(Caption((1,"ARH  ·  130km  ·  186kg",true),(2,"ARH  ·  130km  ·  373kg",true))==
+            "ARH  ·  130km  ·  ×1 186kg  ·  ×2 373kg","compact rack weights");
+        Check(Caption((2,"700lb",true),(3,"1050lb",true))=="×2 700lb  ·  ×3 1050lb" &&
+            Caption((1,"IR",false),(3,"IR",false))=="IR  ·  ×1  ·  ×3" &&
+            Caption((1,"IR  ·  40kg",true),(2,"IR  ·  15km  ·  90kg",true))==
+            "×1 IR  ·  40kg  ·  ×2 IR  ·  15km  ·  90kg","compact variant data");
+        foreach (float scale in new[]{.75f,1f,1.5f})
+        foreach (float right in new[]{768f,1016f})
+        foreach (float top in new[]{8f,400f,720f})
+        foreach (float height in new[]{70f,102f,228f})
+        {
+            var (x,y)=((float,float))Run("ChoicePosition",1024*scale,768*scale,right*scale,
+                top*scale,40*scale,88*scale,height*scale,5*scale);
+            Check(x>=0 && y>=0 && x+88*scale<=1024*scale && y+height*scale<=768*scale &&
+                (right==768 ? x>right*scale : y+height*scale<=top*scale || y>=(top+40)*scale),
+                "compact quantity placement");
+        }
+        Console.WriteLine("Armory: compact popup width, variant captions and 54 quantity placements passed.");
+        var titles=new[]{"ALL","AIR-TO-AIR","AIR-TO-GROUND","BOMBS","GUNS","PODS & OTHER",
+            "ARAD","INFRARED","RADAR","OTHER","STANDARD BOMBS","GLIDE BOMBS"};
+        var language=plugin.GetType("DawnVisualPack.MenuText",true).GetField("index",All);
+        var saved=language.GetValue(null);
+        try
+        {
+            for (int locale=0;locale<7;locale++)
+            {
+                language.SetValue(null,locale);
+                for (int id=-1;id<=10;id++)
+                {
+                    string full=titles[id+1];
+                    string small=id==0 ? "A/A" : id==1 ? "A/G" : id==4 ? "PODS/OTHER" : full;
+                    Check((string)Run("Title",id,false)==full && (string)Run("Title",id,true)==small,
+                        "English weapon category "+id+" locale "+locale);
+                }
+            }
+            language.SetValue(null,3);
+            Check((string)Run("L","BACK","RETOUR","НАЗАД")=="BACK","Chinese picker button fallback");
+        }
+        finally { language.SetValue(null,saved); }
+        Console.WriteLine("Armory: English full and compact category titles passed in all seven menu languages.");
+        int Leaf(int category,string seeker,bool glide=false,bool air=false) =>
+            (int)Run("Classify",category,seeker,glide,air);
+        Check(Leaf(0,"IR  ·  12km")==6 && Leaf(0,"ARH")==7 && Leaf(0,"SARH")==7 &&
+            Leaf(0,"")==8 && Leaf(4,"",false,true)==8 && Leaf(1,"IR")==1 &&
+            Leaf(1,"ARAD  ·  700kg")==5 && Leaf(2,"Optical")==9 && Leaf(2,"INS",true)==10,
+            "air, rocket, surface, radiation and bomb groups");
+        var options=(System.Collections.IList)Activator.CreateInstance(picker.GetField("_options",All).FieldType);
+        var catalog=(System.Collections.IDictionary)Activator.CreateInstance(armory.GetField("byIndex",All).FieldType);
+        void Add(int index,string label,int leaf,int count,string identity,bool star=false)
+        {
+            var o=RuntimeHelpers.GetUninitializedObject(opt);
+            opt.GetField("Index",All).SetValue(o,index);
+            opt.GetField("Label",All).SetValue(o,label);
+            opt.GetField("Favourite",All).SetValue(o,star);
+            options.Add(o);
+            if (leaf>=0) Run("Register",catalog,o,leaf,count,identity);
+        }
+        Add(1,"Empty",-1,0,null);
+        Add(17,"AIM-120D x3",7,3,"AIM-120D");
+        Add(6,"AIM-120D ×2",7,2,"AIM-120D",true);
+        Add(8,"AIM-9X",6,1,"AIM-9X");
+        Add(30,"AIM-120D x4",7,4,"Test variant");
+        Add(42,"Rack x2",8,2,"Rack");
+        Add(43,"Rack x2",8,2,"Rack");
+        Run("Group",catalog);
+        int[] Rows(int sub,int selected,params int[] matches)
+        {
+            var rows=matches.ToList();
+            Run("Refine",catalog,options,rows,sub,selected);
+            return rows.ToArray();
+        }
+        Check(Rows(-1,17,0,1,2,3,4,5,6).SequenceEqual(new[]{0,1,3,4,5,6}) &&
+            Rows(7,1,0,1,2,3,4).SequenceEqual(new[]{0,2,4}) &&
+            Rows(6,1,0,1,2,3,4).SequenceEqual(new[]{0,3}) &&
+            Rows(-1,6,0,1).SequenceEqual(new[]{0,1}),"weapon filtering, stars, equipped and search");
+        var entry=catalog[17];
+        var choices=(System.Collections.IList)entry.GetType().GetField("choices",All).GetValue(entry);
+        int Id(int i)=>(int)opt.GetField("Index",All).GetValue(entry.GetType().GetField("option",All).GetValue(choices[i]));
+        Check(choices.Count==2 && Id(0)==6 && Id(1)==17,"quantity preserves stock indices");
+        Console.WriteLine("Armory: categories, search, favourites, duplicates, x2/x3 stock indices and UI hooks passed.");
+    }
+
     static void CheckWeaponStyle(Assembly hangar)
     {
         var picker = hangar.GetType("UIPlus.Hangar.WeaponPicker", true);
@@ -1124,6 +1597,51 @@ static class Unity6Probe
         foreach (var name in new[] {"Build", "BuildPanel", "IconTint"})
             RuntimeHelpers.PrepareMethod(picker.GetMethod(name, All).MethodHandle);
         Console.WriteLine("Weapon picker: gray panel, silver accent and 8-unit scrollbar in both list and detail views verified.");
+    }
+
+    static void CheckAircraftRoster(Assembly plugin, Assembly hangar, Assembly game)
+    {
+        var list = hangar.GetType("UIPlus.Hangar.HangarList", true);
+        var postfix = hangar.GetType("UIPlus.Hangar.HangarInitializePatch", true).GetMethod("Postfix", All);
+        var pending = list.GetField("InventoryPending", All);
+        var update = Decode(plugin.GetType("DawnVisualPack.HangarIntegration", true).GetMethod("Update", All));
+        var start = list.GetMethod("StartFor", All);
+        int read = update.FindIndex(i => i.opcode == OpCodes.Ldsfld && Equals(i.operand, pending));
+        int clear = update.FindIndex(i => i.opcode == OpCodes.Stsfld && Equals(i.operand, pending));
+        Check(!Decode(postfix).Any(i => i.operand is MethodBase) && read >= 0 && clear > read &&
+              update.FindIndex(i => Equals(i.operand, start)) > clear &&
+              Decode(start).Any(i => i.operand is MethodInfo m && m.Name == "ToArray"), "deferred aircraft snapshot");
+        var build = list.GetMethod("Build", All);
+        RuntimeHelpers.PrepareMethod(build.MethodHandle);
+        var checks = Decode(build).Select(i => i.operand).OfType<MethodInfo>().Select(m => m.Name).ToArray();
+        Check(checks.Contains("SameButtons") && checks.Contains("IsStockGrid"), "stock grid guards");
+
+        // AccessTools' initializer depends on Unity's Mono runtime. Verify the
+        // observer stores in IL and simulate the two snapshot times on the game's list type.
+        var writes = Decode(postfix).Where(i => i.opcode == OpCodes.Stsfld).Select(i => ((FieldInfo)i.operand).Name);
+        Check(writes.SequenceEqual(new[] { "ObservedInventory", "ObservedPlayer", "InventoryPending" }),
+              "hangar observer stores the latest pair before signaling");
+        var field = game.GetType("AircraftInventoryMenu", true).GetField("listAircraftButtons", All);
+        var buttons = (System.Collections.IList)Activator.CreateInstance(field.FieldType);
+        var button = field.FieldType.GetGenericArguments()[0];
+        for (int i = 0; i < 3; i++) buttons.Add(RuntimeHelpers.GetUninitializedObject(button));
+        var snapshot = buttons.Cast<object>().ToArray();
+        bool Stable() => snapshot.Length == buttons.Count && snapshot.Select((b, i) => ReferenceEquals(b, buttons[i])).All(x => x);
+        buttons.RemoveAt(1); // The Bloom filters the stock list in its own postfix.
+        Check(!Stable(), "early snapshot must detect removed aircraft");
+        snapshot = buttons.Cast<object>().ToArray();
+        Check(Stable(), "filtered aircraft roster");
+        var style = hangar.GetType("UIPlus.Hangar.HangarListOptions", true).GetMethod("EffectiveStyle", All);
+        foreach (string name in new[] { "CompactGrid", "SideListRank" })
+        {
+            object requested = Enum.Parse(style.ReturnType, name);
+            string Select(bool conflict, bool valid) => style.Invoke(null, new[] { requested, conflict, valid }).ToString();
+            Check(Select(false, Stable()) == name && Select(true, true) == "Vanilla" &&
+                  Select(false, false) == "Vanilla", "filtered roster and fallback " + name);
+        }
+        buttons.Add(RuntimeHelpers.GetUninitializedObject(button));
+        Check(!Stable(), "late roster changes still invalidate the view");
+        Console.WriteLine("Hangar roster: deferred initialization IL, simulated filtering, both layout policies and fallback verified");
     }
 
     static void CheckMountPreview(Assembly plugin, Assembly hangar, Assembly game)
@@ -1318,7 +1836,40 @@ static class Unity6Probe
         Console.WriteLine("F1: real CM category loop, pinned master and tools, 10 independent folds, search, foreign plugins and fallback passed.");
     }
 
-    static List<CodeInstruction> Decode(MethodInfo method, bool resolveBranches = false)
+    // JIT a copy with the actual game's locals and branch targets. Never invoke Unity.
+    static void VerifyVaporPatch(MethodInfo original, MethodInfo transform)
+    {
+        var args = original.GetParameters().Select(p=>p.ParameterType).Prepend(original.DeclaringType).ToArray();
+        var copy = new DynamicMethod("Probe_"+transform.Name,typeof(void),args,true);
+        var il = copy.GetILGenerator();
+        foreach (var local in original.GetMethodBody().LocalVariables) il.DeclareLocal(local.LocalType,local.IsPinned);
+        var source = Decode(original,true,il);
+        var inputs = transform.GetParameters().Length==2 ? new object[]{source,il} : new object[]{source};
+        var patched = ((IEnumerable<CodeInstruction>)transform.Invoke(null,inputs)).ToList();
+        Check(patched.Count>source.Count && patched.Any(c=>(c.operand as MethodInfo)?.DeclaringType==transform.DeclaringType),transform.Name);
+        foreach (var c in patched)
+        {
+            foreach (var label in c.labels) il.MarkLabel(label);
+            switch (c.operand)
+            {
+                case null when c.opcode.OperandType==OperandType.InlineNone: il.Emit(c.opcode); break;
+                case byte b: il.Emit(c.opcode,b); break;
+                case float f: il.Emit(c.opcode,f); break;
+                case Type t: il.Emit(c.opcode,t); break;
+                case FieldInfo field: il.Emit(c.opcode,field); break;
+                case MethodInfo method: il.Emit(c.opcode,method); break;
+                case ConstructorInfo ctor: il.Emit(c.opcode,ctor); break;
+                case Label target: il.Emit(c.opcode,target); break;
+                case LocalBuilder local: il.Emit(c.opcode,local); break;
+                default: throw new InvalidOperationException("Unknown vapor opcode " + c.opcode);
+            }
+        }
+        var compiled = copy.CreateDelegate(System.Linq.Expressions.Expression.GetActionType(args));
+        RuntimeHelpers.PrepareDelegate(compiled);
+        Console.WriteLine("Vapor IL: compiled " + transform.Name + " against " + original.Name);
+    }
+
+    static List<CodeInstruction> Decode(MethodInfo method, bool resolveBranches = false, ILGenerator targetIL = null)
     {
         var ops = typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static)
             .Select(x => (OpCode)x.GetValue(null)).ToDictionary(o => unchecked((ushort)o.Value));
@@ -1326,7 +1877,7 @@ static class Unity6Probe
         var result = new List<CodeInstruction>();
         var offsets = new Dictionary<int, int>();
         var labels = new Dictionary<int, Label>();
-        var il = resolveBranches ? new DynamicMethod("Labels", typeof(void), Type.EmptyTypes).GetILGenerator() : null;
+        var il = resolveBranches ? targetIL ?? new DynamicMethod("Labels", typeof(void), Type.EmptyTypes).GetILGenerator() : null;
         for (int p = 0; p < bytes.Length;)
         {
             if (resolveBranches) offsets.Add(p, result.Count);

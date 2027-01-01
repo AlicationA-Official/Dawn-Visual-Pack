@@ -36,14 +36,19 @@ namespace DawnVisualPack
                     switch (m.Name)
                     {
                         case "Wavelength": replacement = nameof(Wavelength); lengths++; break;
+                        case "SeaWind": replacement = nameof(SurfaceWind); break;
+                        case "SeaWindFromConditions": replacement = nameof(SurfaceFallback); break;
                         case "Ease": replacement = nameof(SeaEase); speeds++; break;
                         case "Amplitudes": replacement = nameof(Amplitudes); heights++; break;
                     }
                 }
-                else if (i >= 2 && c.opcode == OpCodes.Ldelem_R4 &&
+                else if (i >= 2 && i+1 < code.Count && c.opcode == OpCodes.Ldelem_R4 &&
+                    code[i+1].opcode == OpCodes.Add &&
                     (code[i-2].operand as FieldInfo)?.Name == "spread")
                 {
+                    // Consume heading + spread[i] together, preserving labels.
                     replacement = nameof(Spread);
+                    code[i+1].opcode = OpCodes.Nop;
                     angles++;
                 }
                 if (replacement == null) continue;
@@ -63,13 +68,27 @@ namespace DawnVisualPack
         internal static double ScaledLength(int i, float scale) =>
             Wavelengths[i] * (.85 + OceanSky.Unit(scale));
 
-        static float Spread(float[] original, int i) => Enhanced ? Heading[i] : original[i];
+        bool WindActive => windHistory != null && fieldTexture != null && config.OceanFftEnabled.Value;
+
+        static float Spread(float heading, float[] original, int i)
+        {
+            if (!Enhanced) return heading + original[i];
+            return active.WindActive ? active.windHistory.Heading[i] + Heading[i] * (i<7 ? .7f : 1f)
+                : heading + Heading[i];
+        }
+
+        // Rain and clouds may change the appearance of the water but cannot
+        // supply a second, unrelated wind speed to the wave spectrum.
+        static float SurfaceWind(float speed,float cover,float rain) => Math.Max(0,speed);
+        static float SurfaceFallback(float speed,float conditions) => Math.Max(0,speed);
 
         static float SeaEase(float speed, float target, float dt)
         {
             bool enhanced = Enhanced;
-            if (enhanced && active.fieldTexture != null && active.config.OceanFftEnabled.Value)
+            if (enhanced && active.WindActive)
+            {
                 dt = StormWindStep(speed,target,dt,active.Boost);
+            }
             return EaseWind(speed,target,dt,enhanced);
         }
 
@@ -87,10 +106,11 @@ namespace DawnVisualPack
             SeaState.Amplitudes(speed, a);
             if (!Enhanced) return;
             ShapeWaves(a, active.config.OceanRipples.Value);
-            if (active.fieldTexture != null && active.config.OceanFftEnabled.Value)
+            if (active.WindActive)
             {
                 active.UpdateStorm();
                 BalanceSpectrum(a,active.FieldGain(speed),active.Boost);
+                for (int i=0; i<16; i++) a[i] *= active.windHistory.Weight[i];
             }
         }
 
@@ -133,21 +153,28 @@ namespace DawnVisualPack
         internal static float StormFoam(float foam, float boost, float strength) =>
             Math.Min(.34f, foam + .065f * boost * OceanSky.Unit(strength));
 
-        void ApplyCrests(ref Vector4 waves, ref Vector4 mirror, float rain)
+        internal static float WindFoam(float foam, float boost, float strength, float gust) =>
+            StormFoam(foam,boost,strength) * (.78f+.22f*gust);
+
+        void ApplyCrests(ref Vector4 waves, ref Vector4 mirror, float rain, float light, float height)
         {
             var wind = water.GetVector(windId);
             wind.z *= OceanSky.Unit(config.OceanRipples.Value);
             // The existing world-space gust texture varies ripple strength
             // across the water. Let it break up the otherwise uniform surface.
-            wind.w = .82f;
+            float gust = WindActive ? windHistory.Gust : 0f;
+            wind.w = WindActive ? .56f + .44f*gust : .82f;
             water.SetVector(windId, wind);
             float foam = FoamCoverage(waves.w, rain, config.OceanFoam.Value);
-            if (fieldTexture != null && config.OceanFftEnabled.Value)
-                foam = StormFoam(foam, Boost, config.OceanFoam.Value);
+            if (WindActive)
+                foam = WindFoam(foam, Boost, config.OceanFoam.Value, gust);
+            // Reduce bright whitecap coverage without changing wave displacement.
+            foam *= (.32f+.68f*light) * (1f-.55f*AerialFade(height));
             waves.y = SeaState.WhitecapSigma(foam * .2f);
             waves.z = SeaState.WhitecapSigma(foam);
             waves.w = foam;
-            mirror.x = Math.Max(mirror.x, foam * 2f);
+            mirror.x = WindActive ? CrestStrength(foam,height) : Math.Max(mirror.x, foam * 2f);
+            mirror.x *= .27f+.73f*light;
         }
     }
 }

@@ -360,7 +360,7 @@ static class ConfigProbe
             "Immersion/WingtipEnabled", "Immersion/WingtipHighG", "Immersion/WingtipDensity",
             "Immersion/WingtipWidth", "Immersion/WingtipLife",
             "Immersion/DustWakeEnabled", "Immersion/ForestVariationEnabled", "Immersion/UnderbrushEnabled",
-            "Immersion/WorldDetailEnabled",
+            "Immersion/WorldDetailEnabled", "Immersion/TerrainReuse", "Immersion/VaporBudget", "Weather/AuxiliaryClouds",
             "Effects/CinematicEnabled", "Effects/CinematicLook", "Effects/CinematicStrength",
             "Effects/CinematicBloom", "Effects/CinematicVignette", "Effects/CinematicGrain",
             "Autopilot/CinematicCamera", "QoL/NightVisionLook", "HUD/MissileLines",
@@ -472,8 +472,9 @@ static class ConfigProbe
             var lang=pluginConfig.GetField("Language",flags).GetValue(instance);
             var menu=Entry("Language","General");
             Require(menu.BoxedValue.ToString()=="English","first run in English");
-            var expected = new[] {"General","Général","Общие","常规"};
-            for(int i=0;i<4;i++)
+            var expected = new[] {"General","Général","Общие","常规","일반","一般","General"};
+            Require(Enum.GetNames(menu.SettingType).Length==expected.Length,"seven languages");
+            foreach(int i in new[]{0,1,3,4,5,6,2})
             {
                 menu.BoxedValue=Enum.ToObject(menu.SettingType,i);
                 lang.GetType().GetMethod("Apply",flags).Invoke(lang,null);
@@ -485,18 +486,18 @@ static class ConfigProbe
                     string Read(string key) => (string)cmEntry.GetProperty(key).GetValue(view);
                     string title=Read("DispName"), help=Read("Description"), cat=Read("Category");
                     Require(!string.IsNullOrEmpty(title) && !string.IsNullOrEmpty(help) &&
-                        (i==3 || !HasChinese(title+help+cat)),"locale "+i+" "+title+" "+help+" "+cat);
-                    if(e==menu) Require(cat==expected[i] && cmEntry.GetProperty("CustomDrawer").GetValue(view)!=null,"pinned language");
+                        (i==3 || i==5 || !HasChinese(title+help+cat)),"locale "+i+" "+title+" "+help+" "+cat);
+                    if(e==menu) Require(cat==expected[i] && cmEntry.GetProperty("CustomDrawer").GetValue(view)==null,"pinned language dropdown");
                     if(e.SettingType.IsEnum && e!=menu && i!=3)
                         foreach(var value in Enum.GetValues(e.SettingType))
                             Require(lang.GetType().GetMethod("Option",BindingFlags.Static|BindingFlags.NonPublic)
-                                .Invoke(null,new[]{value}) is string s && !HasChinese(s),"choice "+title+" "+value);
+                                .Invoke(null,new[]{value}) is string s && (i==5 || !HasChinese(s)),"choice "+title+" "+value);
                     count++;
                 }
                 var report=(string)lang.GetType().GetMethod("Report",BindingFlags.NonPublic|BindingFlags.Static)
                     .Invoke(null,new object[]{"整帧 GPU 12 毫秒 · 预加载器  渲染总开关已关闭。"});
-                Require(HasChinese(report)==(i==3) && report.Contains("12"),"status language");
-                Require(count==125,"entry count");
+                Require((i==5 ? report.Contains("フレーム") : HasChinese(report)==(i==3)) && report.Contains("12"),"status language");
+                Require(count==128,"entry count");
                 Console.WriteLine($"Locale {menu.BoxedValue}: {count} CM entries, status and menu options passed.");
             }
             menu.BoxedValue=Enum.ToObject(menu.SettingType,2);
@@ -517,7 +518,7 @@ static class ConfigProbe
                 Require((bool)Entry("LowSpecClouds").BoxedValue==low && !(bool)Entry("Enabled","General").BoxedValue &&
                     (bool)Entry("Generate","Neural").BoxedValue && Equals(Entry("SkyScattering").BoxedValue,.27f),"scope");
             }
-            Require(((string)Call("Summary")).Contains("0.2.0") && f.SaveOnConfigSet,"summary");
+            Require(((string)Call("Summary")).Contains("0.3.0") && f.SaveOnConfigSet,"summary");
             string before=File.ReadAllText(path);
             Call("Reset");
             Require(menu.BoxedValue.ToString()=="Русский" && File.ReadAllText(path).Contains("Language = Русский"),"retained language");

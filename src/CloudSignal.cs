@@ -48,7 +48,8 @@ namespace DawnVisualPack
                 switch (key.SkyPin)
                 {
                     case WeatherProfiles.Clear: Tall = Rain = 0f; Depth = 1000; break;
-                    case WeatherProfiles.Fair: Tall = 0.3f; Rain = 0f; Depth = 2150; break;
+                    case WeatherProfiles.Fair: Tall = Rain = 0f; Depth = WeatherProfiles.FairDepth; Flat = 1; break;
+                    case WeatherProfiles.Moderate: Tall = .24f; Rain = 0; Depth = 2000; Flat = .1f; break;
                     case WeatherProfiles.Overcast: Tall = Rain = 0f; Depth = 1450; Flat = 1; break;
                     case WeatherProfiles.Wet: Tall = 0.15f; Depth = 3300; Flat = 0.65f; break;
                     case WeatherProfiles.Storm: Tall = 1f; Depth = 7600; break;
@@ -75,12 +76,15 @@ namespace DawnVisualPack
         {
             // Start with the map's own interpolation, then flatten stratus
             // and use the atmosphere channel for the explicit fog command.
-            result.baseCoverage = Unit(Mix(native.baseCoverage, Cover, 0.22f));
-            result.tallCoverage = Unit(Mix(native.tallCoverage, Tall, 0.40f + 0.50f * Flat));
+            float dry = Unit(1f - Rain * 5f) * Unit((.94f - Cover) / .15f) * (1f - Fog);
+            float thin = dry * Unit((.44f - Cover) / .20f) * Unit((1100f - Depth) / 400f);
+            float shapeBlend = Math.Max(.40f + .50f * Flat, thin);
+            result.baseCoverage = Unit(Mix(native.baseCoverage, Cover, .22f + .68f * dry + .06f * thin));
+            result.tallCoverage = Unit(Mix(native.tallCoverage, Tall, shapeBlend));
             result.thickness = Math.Max(300f, Math.Min(9000f,
-                Mix(native.thickness, Depth, 0.40f + 0.50f * Flat) * (1f + 0.28f * Tall)));
+                Mix(native.thickness, Depth, shapeBlend) * (1f + 0.28f * Tall)));
             result.densityMultiplier = Math.Max(0f, Math.Min(4f,
-                native.densityMultiplier * (1f + 0.23f * Rain + 0.12f * Tall)));
+                native.densityMultiplier * (1f + 0.23f * Rain + 0.12f * Tall - .42f * thin)));
             result.ambientFog = Mix(native.ambientFog, 0.8f, Fog);
             result.overcastDarkening = native.overcastDarkening;
             result.atmosphereDesaturation = native.atmosphereDesaturation;

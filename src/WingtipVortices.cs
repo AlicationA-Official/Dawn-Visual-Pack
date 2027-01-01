@@ -24,6 +24,10 @@ namespace DawnVisualPack
         readonly List<Vector3> _verts = new List<Vector3>();
         readonly List<Color32> _colors = new List<Color32>();
         readonly List<int> _indices = new List<int>();
+        readonly Plane[] _planes = new Plane[6];
+        readonly Vector3[] _normals = new Vector3[Sides];
+        readonly float[] _edges = new float[Sides];
+        readonly Dictionary<Aircraft,float> _retry = new();
         readonly Vector2[] _circle = new Vector2[Sides];
         Material _material;
         Mesh _mesh;
@@ -60,6 +64,8 @@ namespace DawnVisualPack
             {
                 if (Hidden != show) return;
                 Hidden = !show;
+                NativePerformance.Own(L?.particles, LR, Hidden);
+                NativePerformance.Own(R?.particles, RR, Hidden);
                 if (LR != null) LR.forceRenderingOff = Hidden;
                 if (RR != null) RR.forceRenderingOff = Hidden;
             }
@@ -104,6 +110,7 @@ namespace DawnVisualPack
         {
             foreach (var pair in _pairs) pair.ShowNative(true);
             _pairs.Clear();
+            _retry.Clear();
             _effects.Clear();
             Array.Clear(_near, 0, MaxAircraft);
             _nextScan = 0;
@@ -171,7 +178,7 @@ namespace DawnVisualPack
         void Scan(Vector3 eye)
         {
             Array.Clear(_near, 0, MaxAircraft);
-            foreach (var plane in UnitRegistry.allAircraft)
+            foreach (var plane in Unity6.VisualWork.Nearby(UnitRegistry.allAircraft, eye))
             {
                 if (plane == null || plane.disabled || !plane.gameObject.activeInHierarchy) continue;
                 float d = (plane.transform.position - eye).sqrMagnitude;
@@ -199,9 +206,14 @@ namespace DawnVisualPack
                 if (plane == null) break;
                 bool tracked = false;
                 foreach (var p in _pairs) if (p.Plane == plane) { tracked = true; break; }
-                if (tracked) continue;
+                if (tracked || (_retry.TryGetValue(plane, out float until) && Time.unscaledTime < until)) continue;
                 var pair = FindPair(plane);
-                if (pair != null) _pairs.Add(pair);
+                if (pair != null) { _pairs.Add(pair); _retry.Remove(plane); }
+                else
+                {
+                    if (_retry.Count >= 32) _retry.Clear();
+                    _retry[plane] = Time.unscaledTime + 1.5f;
+                }
             }
             _effects.Clear();
         }
@@ -236,6 +248,7 @@ namespace DawnVisualPack
                 var tint = Color.Lerp(new Color(0.17f, 0.21f, 0.27f), new Color(0.96f, 0.98f, 1f),
                     Mathf.InverseLerp(0.25f, 1f, daylight));
                 int layer = -1;
+                bool havePlanes = false;
                 foreach (var pair in _pairs)
                 {
                     pair.Replace = false;
@@ -255,6 +268,21 @@ namespace DawnVisualPack
                         Left = Mathf.Clamp01(_opacity(pair.L)) * gain, Right = Mathf.Clamp01(_opacity(pair.R)) * gain
                     }, life, pair.Plane.speed);
                     if (pair.Count < 2) continue;
+                    // Keep recording even behind the camera. A turn can bring the tail
+                    // back before the aircraft itself becomes visible.
+                    if (!camera.stereoEnabled)
+                    {
+                        if (!havePlanes) { GeometryUtility.CalculateFrustumPlanes(camera,_planes); havePlanes = true; }
+                        var bounds = new Bounds(pair.At(0).L + origin, Vector3.zero);
+                        for (int j = 0; j < pair.Count; j++)
+                        {
+                            var point = pair.At(j);
+                            bounds.Encapsulate(point.L + origin);
+                            bounds.Encapsulate(point.R + origin);
+                        }
+                        bounds.Expand(2f * (4f * width + .28f * life * life + 2f));
+                        if (!GeometryUtility.TestPlanesAABB(_planes, bounds)) continue;
+                    }
                     int before = _indices.Count;
                     Build(pair, true, now, eye - origin, width, life, density, tint);
                     Build(pair, false, now, eye - origin, width, life, density, tint);
@@ -288,6 +316,13 @@ namespace DawnVisualPack
             for (int i = 0; i < pair.Count; i++)
             {
                 var s = pair.At(i);
+                if ((left ? s.Left : s.Right) <= 0 &&
+                    (i == 0 || (left ? pair.At(i-1).Left : pair.At(i-1).Right) <= 0) &&
+                    (i+1 == pair.Count || (left ? pair.At(i+1).Left : pair.At(i+1).Right) <= 0))
+                {
+                    previous = -1;
+                    continue;
+                }
                 float age = now - s.Time;
                 float t = Mathf.Clamp01(age / life);
                 Vector3 center = s.Point(left) - eye;
@@ -306,6 +341,11 @@ namespace DawnVisualPack
                 float radius = width * (0.115f + 0.31f * t + 0.26f * t * t) * (1f + 0.09f * t * swirl);
                 Vector3 drift = (side * ((left ? -1f : 1f) * Mathf.Cos(phase)) + up * swirl) * (radius * t);
                 center.y -= age * age * 0.28f;
+                for (int n = 0; n < Sides; n++)
+                {
+                    _normals[n] = side * _circle[n].x + up * _circle[n].y;
+                    _edges[n] = Mathf.Abs(Vector3.Dot(_normals[n],view));
+                }
                 int first = _verts.Count;
                 for (int k = 0; k < Layers; k++)
                 {
@@ -314,9 +354,9 @@ namespace DawnVisualPack
                     Vector3 axis = center + drift * (k == 0 ? 0.12f : k == 1 ? 0.4f : 0.75f);
                     for (int n = 0; n < Sides; n++)
                     {
-                        Vector3 normal = side * _circle[n].x + up * _circle[n].y;
+                        Vector3 normal = _normals[n];
                         _verts.Add(axis + normal * r);
-                        float edge = Mathf.Abs(Vector3.Dot(normal, view));
+                        float edge = _edges[n];
                         tint.a = Mathf.Clamp01(opacity * edge * edge * sideFactor);
                         _colors.Add(tint);
                         if (previous < 0 || (alpha <= 0 && previousAlpha <= 0)) continue;

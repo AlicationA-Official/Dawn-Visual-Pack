@@ -12,8 +12,8 @@ namespace DawnVisualPack
     public sealed class VisualPackPlugin : BaseUnityPlugin
     {
         public const string Guid = "com.dawnvisualpack.environment";
-        public const string DisplayName = "拂晓美化包";
-        public const string Version = "0.2.0";
+        public const string DisplayName = "Dawn Visual Pack";
+        public const string Version = "0.3.0";
 
         MonoBehaviour _runtime;
 

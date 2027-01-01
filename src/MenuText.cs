@@ -2,11 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using BepInEx.Configuration;
-using UnityEngine;
 
 namespace DawnVisualPack
 {
-    internal enum MenuLanguage { English, Français, Русский, 简体中文 }
+    internal enum MenuLanguage { English, Français, Русский, 简体中文, 한국어, 日本語, Español }
 
     internal sealed partial class MenuText
     {
@@ -18,16 +17,19 @@ namespace DawnVisualPack
         internal static string Report(string source)
         {
             if (Chinese || string.IsNullOrEmpty(source)) return source;
-            foreach (var row in phrases) source = source.Replace(row[0],row[index+1]);
+            foreach (var row in phrases) source = source.Replace(row[0],row[Column]);
             return source;
         }
         static readonly Dictionary<object,string> values = new Dictionary<object,string>();
         static int index;
+        // Chinese labels live on the original config attributes.
+        static int Column => index < 3 ? index + 1 : index;
         readonly ConfigEntry<MenuLanguage> selected;
         readonly Dictionary<ConfigEntryBase,object[]> originals = new Dictionary<ConfigEntryBase,object[]>();
         internal bool Pending;
         internal static bool Chinese => index == 3;
-        internal static string T(string key) => Chinese || !words.TryGetValue(key,out var row) ? key : row[index+1];
+        internal static MenuLanguage Language => (MenuLanguage)index;
+        internal static string T(string key) => Chinese || !words.TryGetValue(key,out var row) ? key : row[Column];
 
         static Dictionary<string,string[]> Read(string rows)
         {
@@ -43,7 +45,7 @@ namespace DawnVisualPack
         internal MenuText(ConfigFile file)
         {
             selected = file.Bind("General","Language",MenuLanguage.English,
-                PluginConfig.Desc("语言","立即切换拂晓 F1 菜单语言。",PluginConfig.CatGeneral,200,false,drawer: Draw));
+                PluginConfig.Desc("语言","立即切换拂晓 F1 菜单语言。",PluginConfig.CatGeneral,200,false));
             foreach (var e in ((IDictionary<ConfigDefinition,ConfigEntryBase>)file).Values)
                 if (words.ContainsKey(Key(e))) originals[e] = (object[])e.Description.Tags.Clone();
             Apply();
@@ -51,13 +53,9 @@ namespace DawnVisualPack
         }
 
         static string Key(ConfigEntryBase entry) => entry.Definition.Section + "/" + entry.Definition.Key;
-        void Draw(ConfigEntryBase entry)
-        {
-            int i = GUILayout.SelectionGrid((int)selected.Value,names,2);
-            if (i >= 0 && i < names.Length && i != (int)selected.Value) selected.Value = (MenuLanguage)i;
-        }
 
         internal static string Option(object value) =>
+            value is MenuLanguage ? value.ToString() :
             value is Enum && values.TryGetValue(value,out var label) ? label : null;
 
         // Only UI attributes change. File keys and serialized enum names stay intact.
@@ -74,19 +72,19 @@ namespace DawnVisualPack
                 var key = Key(entry);
                 var row = words[key];
                 if (Chinese) { item.Value.CopyTo(tags,0); continue; }
-                string help = row.Length == 7 ? row[4+index] : Help(key,row[1+index]);
+                string help = row.Length == 13 ? row[6+Column] : Help(key,row[Column]);
                 if (key.StartsWith("Neural/") && key != "Neural/CloudMotion" && key != "Neural/Status")
                     help += T(" 重启游戏后生效。");
                 for (int i = 0; i < tags.Length; i++)
                 {
                     var original = item.Value[i];
-                    if (original is DisplayNameAttribute) tags[i] = new DisplayNameAttribute(row[1+index]);
+                    if (original is DisplayNameAttribute) tags[i] = new DisplayNameAttribute(row[Column]);
                     if (original is DescriptionAttribute) tags[i] = new DescriptionAttribute(help);
                     if (original is CategoryAttribute category) tags[i] = new CategoryAttribute(T(category.Category));
                 }
                 if (choices.TryGetValue(key,out var options))
                 {
-                    var labels = options[index+1].Split(',');
+                    var labels = options[Column].Split(',');
                     var keys = Enum.GetValues(entry.SettingType);
                     if (keys.Length == labels.Length)
                         for (int i=0;i<labels.Length;i++) values[keys.GetValue(i)] = labels[i];

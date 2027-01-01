@@ -22,11 +22,17 @@ namespace DawnVisualPack
             HarmonyMethod Hook(string name) => new HarmonyMethod(typeof(Unity6Weather), name);
             try
             {
+                MissionWind.Install(hooks,log);
                 hooks.Patch(AccessTools.Method(typeof(LevelInfo), "UpdateSimulation", Type.EmptyTypes),
                     transpiler: Hook(nameof(KeepTimeAndAdvection)));
-                log.LogInfo("拂晓天气已接管任务天气变化，保留原版时间、月相和云层平移。");
+                log.LogInfo("拂晓天气已接管天气轮换和风速，保留原版随机风向、时间、月相和云层平移。");
             }
-            catch (Exception e) { log.LogWarning("原版天气变化仍在运行，拂晓美化包继续写入天气目标。" + e); }
+            catch (Exception e)
+            {
+                hooks.UnpatchSelf();
+                MissionWind.Clear();
+                log.LogWarning("原版风场联动未能完整接入，已撤销本次风场接管。" + e);
+            }
             void Patch(Type type, string target, string handler, int kind = 0)
             {
                 try
@@ -43,6 +49,15 @@ namespace DawnVisualPack
             Patch(typeof(WeatherScenarios), "Apply", nameof(WeatherProfiles.MovingFront));
             Patch(typeof(WeatherManager), "ApplySmoothModulation", nameof(WeatherProfiles.BeforeEase), 1);
             Patch(typeof(WeatherManager), "UpdateRainSystems", nameof(WeatherProfiles.Lightning), 2);
+            if (!UnityEngine.Application.isBatchMode)
+            {
+                try
+                {
+                    var resolve = AccessTools.Method(typeof(BoscaliSummer.Features.Weather.Visuals.CanopyGlassResolver), "Resolve");
+                    hooks.Patch(resolve, transpiler: new HarmonyMethod(typeof(CanopyRainFilter), nameof(CanopyRainFilter.FilterPanes)));
+                }
+                catch (Exception e) { log.LogWarning("座舱雨滴未能排除仪表玻璃。" + e); }
+            }
         }
 
         internal static bool Ready(WeatherManager manager) => manager != null && manager.IsEnabled &&
@@ -55,21 +70,31 @@ namespace DawnVisualPack
             return Ready(manager) && manager.CanCommand;
         }
 
-        // Only skip the host's competing wind/conditions interpolators. Match
-        // the exact boundaries in 0.35 and refuse an unknown simulation layout.
+        // Preserve the native random timer, heading selection and LerpAngle.
+        // Ignore only the speed chosen by RandomWind while we own the weather.
+        static void InterpolatedSpeed(LevelInfo level,float speed)
+        {
+            if (!OwnWeather(level)) level.NetworkwindSpeed = speed;
+        }
+
         internal static IEnumerable<CodeInstruction> KeepTimeAndAdvection(IEnumerable<CodeInstruction> instructions,
             ILGenerator generator)
         {
             var code = new List<CodeInstruction>(instructions);
             int Field(string name) => code.FindIndex(i => i.opcode == OpCodes.Ldfld &&
                 i.operand is FieldInfo f && f.DeclaringType == typeof(LevelInfo) && f.Name == name);
-            int start = Field("windRandomRange") - 1;
+            int start = Field("conditionsRandomRange") - 1;
+            int speed = code.FindIndex(i=>i.operand is MethodInfo m && m.Name=="set_NetworkwindSpeed");
             int end = Field("volumetricCloudOffset") - 2;
-            if (start < 1 || end <= start || code[start].opcode != OpCodes.Ldarg_0 ||
+            if (speed<1 || speed>=start || end <= start || code[start].opcode != OpCodes.Ldarg_0 ||
+                !code.GetRange(0,speed).Exists(i=>i.operand is MethodInfo m && m.Name=="RandomWind") ||
+                !code.GetRange(speed,start-speed).Exists(i=>i.operand is MethodInfo m && m.Name=="UpdateWindHeading") ||
                 code[end].opcode != OpCodes.Ldarg_0 || code[end + 1].opcode != OpCodes.Ldarg_0 ||
                 !(code[end - 1].operand is MethodInfo setter) || setter.Name != "set_NetworkcloudHeight" ||
                 !code.GetRange(start, end - start).Exists(i => (i.operand as MethodInfo)?.Name == "RandomWeather"))
                 throw new InvalidOperationException("Unrecognized LevelInfo.UpdateSimulation");
+            code[speed].opcode=OpCodes.Call;
+            code[speed].operand=typeof(Unity6Weather).GetMethod(nameof(InterpolatedSpeed),BindingFlags.NonPublic|BindingFlags.Static);
             var target = generator.DefineLabel();
             code[end].labels.Add(target);
             var entry = new CodeInstruction(OpCodes.Ldarg_0);
@@ -87,6 +112,7 @@ namespace DawnVisualPack
         {
             if (active == this) active = null;
             hooks?.UnpatchSelf();
+            MissionWind.Clear();
             hooks = null;
         }
     }

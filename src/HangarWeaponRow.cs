@@ -10,7 +10,7 @@ namespace DawnVisualPack
     {
         RectTransform _row;
         TMP_Text _name, _info;
-        string _original;
+        string _original, _amounts;
         float _lastWidth;
 
         internal static void Attach(TMP_Text name, TMP_Text info)
@@ -23,6 +23,15 @@ namespace DawnVisualPack
             layout._original = info.text;
             layout._row = row;
             layout.OnRectTransformDimensionsChange();
+        }
+
+        internal void SetDetail(string text,string amounts)
+        {
+            _original = text;
+            _amounts = amounts;
+            _info.text = text;
+            _lastWidth = -1;
+            OnRectTransformDimensionsChange();
         }
 
         void OnRectTransformDimensionsChange()
@@ -40,6 +49,14 @@ namespace DawnVisualPack
             if (right <= left + pad) return;
             float budget = DetailBudget(right - left, _name.preferredWidth, pad);
             string detail = FitDetail(_original, budget, Measure);
+            if (_amounts!=null && detail.StartsWith("…",StringComparison.Ordinal))
+            {
+                // On narrow canvases keep the quantities visible even if the
+                // per-rack weights would push the first options off the row.
+                int first = _original.IndexOf('×');
+                string stats = first>0 ? _original.Substring(0,first) : "";
+                detail = FitDetail(stats+_amounts,budget,Measure);
+            }
             if (_info.text != detail) _info.text = detail;
             float boundary = Math.Max(left, right - Measure(detail) - pad);
             float split = boundary / width;

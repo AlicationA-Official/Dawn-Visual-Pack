@@ -20,7 +20,7 @@ namespace DawnVisualPack
         }
 
         internal static float Unit(float x) => float.IsFinite(x) ? Math.Clamp(x, 0f, 1f) : 0f;
-        static float Smooth(float x) { x = Unit(x); return x * x * (3f - 2f * x); }
+        internal static float Smooth(float x) { x = Unit(x); return x * x * (3f - 2f * x); }
         internal static int Size(OceanQuality q) => q == OceanQuality.精细 ? 64 : q == OceanQuality.性能 ? 16 : 32;
         internal static float Interval(OceanQuality q) => q == OceanQuality.精细 ? .25f : q == OceanQuality.性能 ? .8f : .4f;
 
@@ -64,6 +64,25 @@ namespace DawnVisualPack
                 4 => new Vector3(u, -v, 1), _ => new Vector3(-u, -v, -1)
             };
             return d * (1f / (float)Math.Sqrt(1f + u * u + v * v));
+        }
+
+        // Sample depends on |y|. Mirror side faces in place, and -Y from +Y.
+        internal void FillFace(int face, int size, Color[] dest, Color[] positiveY)
+        {
+            float step = 2f / size;
+            int rows = face == 2 || face == 3 ? size : size / 2;
+            for (int y = 0; y < rows; y++)
+            {
+                int row = y * size, flip = (size - 1 - y) * size;
+                if (face == 3)
+                {
+                    Array.Copy(positiveY, flip, dest, row, size);
+                    continue;
+                }
+                for (int x = 0; x < size; x++)
+                    dest[row+x] = Sample(Direction(face, (x+.5f)*step-1, (y+.5f)*step-1));
+                if (face != 2) Array.Copy(dest, row, dest, flip, size);
+            }
         }
 
         static float Hash(int x, int y)

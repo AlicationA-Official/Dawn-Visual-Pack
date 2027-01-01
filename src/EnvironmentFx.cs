@@ -78,6 +78,7 @@ namespace DawnVisualPack
         // ISceneService
         public void ResetForScene()
         {
+            Unity6.VisualWork.Reset();
             ResetCondensation();
             _dust?.Reset();
             _airfield?.Reset();
@@ -150,7 +151,7 @@ namespace DawnVisualPack
         }
 
         void OnDisable() => ResetCondensation();
-        void OnDestroy() => ResetCondensation();
+        void OnDestroy() { ResetCondensation(); Unity6.VisualWork.Reset(); }
 
         void LateUpdate()
         {

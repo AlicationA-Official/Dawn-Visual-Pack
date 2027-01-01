@@ -43,7 +43,8 @@ namespace DawnVisualPack
         继续任务天气,
         重生成云层,
         晴朗,
-        晴间积云,
+        少云,
+        多云,
         阴天,
         持续降雨,
         雷暴,
@@ -91,7 +92,7 @@ namespace DawnVisualPack
         internal ConfigEntry<float> OceanSaturation, OceanScale, OceanRipples, OceanFoam;
         internal ConfigEntry<float> OceanStormGain;
         internal ConfigEntry<OceanQuality> OceanReflectionQuality;
-        public readonly ConfigEntry<bool> WorldDetailEnabled;
+        public readonly ConfigEntry<bool> WorldDetailEnabled, TerrainReuse, VaporBudget, AuxiliaryClouds;
         public readonly WeatherSettings Weather;
         public readonly ImmersionSettings Immersion;
         public readonly EffectsSettings Effects;
@@ -192,7 +193,7 @@ namespace DawnVisualPack
 
             WeatherCommandEntry = BindEnum(config, SectionWeather, "WeatherCommand", WeatherCommand.无,
                 "立即执行天气操作",
-                "主机在任务中使用，执行后回到「无」。晴朗、晴间积云和阴天不降水。持续降雨和雷暴随高度变化。选择「继续任务天气」解除手动控制。",
+                "主机在任务中使用，执行后回到「无」。晴朗、少云、多云和阴天不降水。持续降雨和雷暴随高度变化。选择「继续任务天气」解除手动控制。",
                 CatWeather, 95);
             WeatherCommandEntry.Value = WeatherCommand.无;
             CloudEdges = BindEnum(config, SectionWeather, "NativeCloudEdges", CloudEdgeMode.均衡,
@@ -208,7 +209,7 @@ namespace DawnVisualPack
             CloudRelief = BindFloat(config, SectionWeather, "CloudRelief", .7f, 0f, 1f,
                 "云团立体感", "调整原版云的垂直轮廓和边缘侵蚀。零恢复原有形态。", CatClouds, 89);
             RegionalClouds = BindFloat(config, SectionWeather, "RegionalClouds", .5f, 0f, 1f,
-                "分区云隙", "自动天气中，在较干燥的地区尝试形成局部云隙。优先保留原版爆炸效果。零关闭。", CatClouds, 88);
+                "分区云隙", "在原版体积云中形成区域性晴空，支持自动天气和手动少云、多云及阴天。优先保留原版爆炸效果。零关闭。", CatClouds, 88);
             SkyScattering = BindFloat(config, SectionWeather, "SkyScattering", .7f, 0f, 1f,
                 "天空散射", "按太阳高度、海拔与天气调整天空、云层环境光和海面天空倒影，高空收紧太阳光晕。零关闭。", CatSky, 40);
             DistanceHaze = BindFloat(config, SectionWeather, "DistanceHaze", .6f, 0f, 1f,
@@ -235,6 +236,12 @@ namespace DawnVisualPack
                 "低配体积云投影",
                 "控制低配体积云投射到地面和水面的动态云影。原版体积云使用游戏自身的云影。",
                 CatClouds, 55);
+            TerrainReuse = BindBool(config, SectionImmersion, "TerrainReuse", true,
+                "植被窗口复用", "在地形网格边界附近避免反复烘焙植被。保留爆炸、地形变更和坐标重置刷新。", CatBeauty, 82);
+            VaporBudget = BindBool(config, SectionImmersion, "VaporBudget", true,
+                "原版水汽优化", "跳过不可见的跨音速曲线更新和本包已替换的粒子发射，保留原版水汽强度。", CatAir, 41);
+            AuxiliaryClouds = BindBool(config, SectionWeather, "AuxiliaryClouds", true,
+                "辅助相机云层优化", "小尺寸辅助画面远离云层时减少步进采样。保留高倍变焦和仪表刷新率。原版步进档不生效。", CatClouds, 76);
             WorldDetailEnabled = BindBool(config, SectionImmersion, "WorldDetailEnabled", Immersion.UnderbrushEnabled.Value,
                 "近景细节",
                 "近处灌木、岩石和倒木等细节。关闭只停止近景细节，不影响树林变化和林下植被。需要开启纯美化总开关。",
@@ -393,19 +400,19 @@ namespace DawnVisualPack
 
             BindBool(c, SectionWeather, "TapeMoves", true,
                 "天气随时间变化",
-                "主机按任务时间轮换天气，每轮持续 120～300 秒。区域之间平滑过渡，飞行和切换视角不会触发换天。手动预设后可执行「继续任务天气」。",
+                "按任务时间轮换。原版天气随机性为 0% 时保持任务天气，50% 时每轮 180～360 秒，100% 时 60～240 秒。飞行和切换视角不会触发换天。",
                 CatWeather, 90);
             BindInt(c, SectionWeather, "Pace", 3, 1, 6,
                 "天气过渡速度",
-                "主机控制每轮内的渐变速度，1 最慢，6 最快。不会改变每轮 120～300 秒的持续时间。",
+                "主机控制每轮内的渐变速度，1 最慢，6 最快。不会改变每轮持续时间。",
                 CatWeather, 89);
             BindFloat(c, SectionWeather, "WindVariability", 0.5f, 0f, 1f,
-                "风变率",
-                "天气变化时风向的偏转幅度：0 固定，1 约 45 度；保留任务本身的风速。",
+                "天气增风强度",
+                "0 保持任务风速，0.5 为标准增风。飞机和海浪共用原版风场。原版风力随机性只控制风向。",
                 CatWeather, 88);
             BindFloat(c, SectionWeather, "TurbulenceMultiplier", 1f, 0.1f, 3f,
                 "湍流倍率",
-                "任务基线湍流的倍率；降雨预设不会自动放大它。",
+                "对任务湍流和天气湍流中的较大值应用该倍率。",
                 CatWeather, 87);
             BindFloat(c, SectionWeather, "MinConditions", 0.05f, 0f, 0.4f,
                 "最晴云量下限",

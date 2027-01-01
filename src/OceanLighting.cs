@@ -19,9 +19,11 @@ namespace DawnVisualPack
         readonly int sea = Shader.PropertyToID("_OceanSea"), reflection = Shader.PropertyToID("_OceanSea2");
         readonly int deep = Shader.PropertyToID("_OceanDeep"), shallow = Shader.PropertyToID("_OceanShallow");
         readonly int grazing = Shader.PropertyToID("_OceanDeepGrazing"), sky = Shader.PropertyToID("_OceanSky");
+        readonly int shore = Shader.PropertyToID("_OceanShore"), foamTint = Shader.PropertyToID("_OceanFoamTint");
+        readonly int scatter = Shader.PropertyToID("_OceanScatter");
         Material water;
         Cubemap cube;
-        Color[] pixels;
+        Color[] pixels, positiveY;
         OceanSky snapshot;
         Vector2 drift;
         int face;
@@ -63,7 +65,7 @@ namespace DawnVisualPack
 
         // Upload rewrites all scalar/vector inputs each frame, even while our
         // feature is disabled. Only the infrequently updated texture needs restoring.
-        static void AfterUpload(LevelInfo __0, float __2, float __3, Material ___water, float ___seaWind)
+        static void AfterUpload(LevelInfo __0, float __2, float __3, Material ___water, float ___seaWind, Vector4[] ___calm)
         {
             var owner = active;
             if (owner == null || owner.failed) return;
@@ -75,6 +77,7 @@ namespace DawnVisualPack
                     return;
                 }
                 owner.Apply(___water, __0, __2, __3, ___seaWind);
+                if (owner.WindActive) owner.SoftenShelter(___calm);
             }
             catch (Exception e)
             {
@@ -83,6 +86,29 @@ namespace DawnVisualPack
                 owner.log.LogWarning("海面光影已回退至原有海浪。" + e);
             }
         }
+
+        internal static float AerialFade(float height) => OceanSky.Smooth((height-350f)/2100f);
+
+        // The surface can be overcast even when the camera is above the rain layer.
+        internal static float SurfaceLight(float sunY, float power, float cover, float rain, float fog, float storm)
+        {
+            float day = OceanSky.Smooth((sunY+.08f)/.32f) * OceanSky.Smooth(power/.55f);
+            float cloud = OceanSky.Smooth((cover-.48f)/.50f);
+            float obscured = Math.Max(.86f*cloud, Math.Max(.82f*OceanSky.Unit(fog),
+                Math.Max(OceanSky.Unit(storm), OceanSky.Smooth(rain))));
+            return day * (1f-obscured);
+        }
+
+        internal static float ReflectionScale(float light, float height) =>
+            light + (1f-light)*(.14f-.06f*AerialFade(height));
+
+        // The original pixel program blends the seabed through shore.w. The
+        // vertex program also uses this opacity to fade its shallow-water input.
+        internal static float ShoreOpacity(float light, float height) =>
+            1f - .53f * OceanSky.Smooth(light/.68f) * (1f-OceanSky.Smooth((height-250f)/850f));
+
+        internal static float CrestStrength(float coverage, float height) =>
+            Math.Min(.48f,1.55f*OceanSky.Unit(coverage)) * (1f-.65f*AerialFade(height));
 
         internal static float Roughness(float original, float slider, float height)
         {
@@ -110,13 +136,17 @@ namespace DawnVisualPack
             var cameras = CameraStateManager.i;
             var camera = cameras == null ? null : cameras.mainCamera;
             float height = camera != null && Datum.origin != null ? camera.transform.position.y - Datum.LocalSeaY : 0f;
-            waves.x = Roughness(waves.x, config.OceanRoughness.Value, height);
             CloudSignal signal = default;
             if (rendering != null && rendering.TryGetSky(level, out signal))
             {
                 cover = signal.Cover;
                 rain = signal.Rain;
             }
+            var sun = level.sun;
+            bool lit = sun != null && sun.isActiveAndEnabled;
+            float light = SurfaceLight(lit ? -sun.transform.forward.y : -1f, lit ? sun.intensity : 0f,
+                cover, rain, signal.Fog, WindActive ? storm : 0f);
+            waves.x = Math.Min(.2f, Roughness(waves.x, config.OceanRoughness.Value, height) + .052f*(1f-light));
             float gain = OceanSky.Unit(config.OceanReflection.Value);
             if (config.OceanSkyEnabled.Value && gain > 0)
             {
@@ -132,11 +162,22 @@ namespace DawnVisualPack
                 }
             }
             else DropProbe();
-            mirror.w *= 1.75f * 1.45f * gain;
-            ApplyCrests(ref waves, ref mirror, rain);
-            ApplyField(seaWind, height);
+            mirror.w *= 1.75f * 1.45f * gain * ReflectionScale(light,height);
+            var coastParams = water.GetVector(shore);
+            coastParams.w = ShoreOpacity(light, height);
+            mirror.y *= (1f-coastParams.w)/.53f;
+            water.SetVector(shore, coastParams);
+            ApplyCrests(ref waves, ref mirror, rain, light, height);
+            ApplyField(level, seaWind, height);
             water.SetVector(sea, waves);
             water.SetVector(reflection, mirror);
+            // Foam also receives the ambient probe independently of the reflection gain.
+            var foam = water.GetColor(foamTint);
+            float brightness = .32f + .68f*light;
+            water.SetColor(foamTint, new Color(foam.r*brightness, foam.g*brightness, foam.b*brightness, foam.a));
+            var glow = water.GetColor(scatter);
+            glow.a *= .2f + .8f*light;
+            water.SetColor(scatter, glow);
             float tint = config.OceanColour.Value;
             float saturation = OceanSky.Unit(config.OceanSaturation.Value);
             if (tint > 0f || saturation < 1f)
@@ -162,6 +203,7 @@ namespace DawnVisualPack
                     filterMode = FilterMode.Trilinear, wrapMode = TextureWrapMode.Clamp
                 };
                 pixels = new Color[size * size];
+                positiveY = new Color[pixels.Length];
             }
             if (face == 0)
             {
@@ -177,11 +219,9 @@ namespace DawnVisualPack
             }
             // Spread synthesis across frames. Publish all faces and mip levels
             // together, so the water never samples half of two different skies.
-            float step = 2f / size;
-            for (int y = 0, i = 0; y < size; y++)
-            for (int x = 0; x < size; x++)
-                pixels[i++] = snapshot.Sample(OceanSky.Direction(face, (x + .5f)*step - 1, (y + .5f)*step - 1));
-            cube.SetPixels(pixels, (CubemapFace)face, 0);
+            var dest = face == 2 ? positiveY : pixels;
+            snapshot.FillFace(face, size, dest, positiveY);
+            cube.SetPixels(dest, (CubemapFace)face, 0);
             if (++face < 6) return;
             cube.Apply(true, false);
             face = 0;
@@ -193,7 +233,7 @@ namespace DawnVisualPack
         {
             var previous = cube;
             cube = null;
-            pixels = null;
+            pixels = positiveY = null;
             face = 0;
             ready = false;
             if (previous == null) return;

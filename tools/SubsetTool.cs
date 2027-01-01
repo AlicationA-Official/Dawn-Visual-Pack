@@ -1201,7 +1201,7 @@ static class Program
         Console.WriteLine("trim: rewriting identity");
         asm.Name.Name = asmName;
         mod.Name = asmName + ".dll";
-        asm.Name.Version = new Version(0, 2, 0, 0);
+        asm.Name.Version = new Version(0, 3, 0, 0);
         Console.WriteLine("trim: identity names set");
         // keep only the assembly attributes the trimmed code actually needs
         var keepAttrs = new List<CustomAttribute>();

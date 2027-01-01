@@ -58,6 +58,7 @@ namespace DawnVisualPack
                     if (!renderer || renderer.forceRenderingOff) continue;
                     _hidden.Add(renderer);
                     renderer.forceRenderingOff = true;
+                    NativePerformance.Own(e.particles, renderer, true);
                 }
             }
             _effects.Clear();
@@ -195,7 +196,11 @@ namespace DawnVisualPack
         internal void Reset()
         {
             foreach (var renderer in _hidden)
-                if (renderer) renderer.forceRenderingOff = false;
+                if (renderer)
+                {
+                    NativePerformance.Own(renderer.GetComponent<ParticleSystem>(), renderer, false);
+                    renderer.forceRenderingOff = false;
+                }
             _hidden.Clear();
             _scanned.Clear();
             _effects.Clear();

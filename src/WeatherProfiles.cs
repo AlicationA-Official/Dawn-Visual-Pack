@@ -10,7 +10,7 @@ namespace DawnVisualPack
 {
     internal static class WeatherProfiles
     {
-        internal const byte Clear = 0, Fair = 7, Overcast = 28, Wet = 34, Storm = 44;
+        internal const byte Clear = 0, Fair = 7, Moderate = 17, Overcast = 28, Wet = 34, Storm = 44;
         internal const byte Eye = 8, Wave = 16, Fog = 32, Squall = 3;
 
         // WithSkyPin alone preserves the previous scenario's structure bits,
@@ -35,7 +35,7 @@ namespace DawnVisualPack
             return false;
         }
 
-        static bool Dry(byte sky) => sky == Clear || sky == Fair || sky == Overcast;
+        static bool Dry(byte sky) => sky is Clear or Fair or Moderate or Overcast;
 
         internal static void MovingFront(WeatherScenario __0, ref WeatherKey __result)
         {
@@ -49,7 +49,18 @@ namespace DawnVisualPack
 
         internal static float Coverage(byte sky) => sky switch
         {
-            Clear => 0f, Fair => 0.25f, Overcast => 0.90f, Wet => 0.94f, Storm => 1f,
+            Clear => 0f, Fair => .20f, Moderate => .48f, Overcast => .765f, Wet => 0.94f, Storm => 1f,
+            _ => throw new ArgumentOutOfRangeException(nameof(sky))
+        };
+
+        internal const float OvercastLift = 200f;
+        internal const float FairDepth = 600f;
+
+        // EnvironmentTab divides the slider into equal bins. The coverage
+        // used by the cloud shader instead has non-uniform breakpoints.
+        internal static float NativePin(byte sky) => sky switch
+        {
+            Clear => 0f, Fair => .25f, Moderate => .5f, Overcast => .7f, Wet => .77f, Storm => 1f,
             _ => throw new ArgumentOutOfRangeException(nameof(sky))
         };
 
@@ -81,10 +92,20 @@ namespace DawnVisualPack
         internal static void ShapePoint(byte sky, ref WeatherPoint p)
         {
             p.SkyCover = Coverage(sky);
-            p.LowCover = sky == Clear ? 0 : sky == Fair ? Math.Min(0.25f, p.LowCover) :
-                Math.Max(0.84f, p.LowCover);
+            p.LowCover = Dry(sky) ? p.SkyCover * .85f : Math.Max(0.84f, p.LowCover);
             if (Dry(sky))
             {
+                p.BackgroundCover = p.SkyCover;
+                if (sky == Overcast)
+                {
+                    p.CloudBase = p.NativeDeck = (WeatherRounds.Settings?.Height ?? p.CloudBase) + OvercastLift;
+                    p.CloudTop = p.NativeDeckTop = p.CloudBase + 1450f;
+                }
+                if (sky == Fair)
+                {
+                    p.CloudTop = p.NativeDeckTop = p.CloudBase + FairDepth;
+                    p.MidCover = p.HighCover = p.Convective = 0;
+                }
                 Precipitation(ref p, 0, false);
                 p.CoreDepth = 0;
                 p.VisibilityKm = Math.Max(sky == Clear ? 45f : sky == Fair ? 32f : 16f, p.VisibilityKm);
@@ -107,6 +128,15 @@ namespace DawnVisualPack
 
         internal static void AfterSample(WeatherField __instance, float __0, float __1, ref WeatherPoint __result)
         {
+            var manager=MissionWind.Live;
+            if (manager is not null && ReferenceEquals(manager.Field,__instance) && manager.targetsReady)
+            {
+                var wind=manager.currentWind;
+                __result.WindX=wind.x;
+                __result.WindZ=wind.z;
+                __result.Turbulence=manager.currentTurbulence;
+                __result.Gust=__result.WindSpeed*__result.Turbulence;
+            }
             var key = __instance.Key;
             if (key == null || WeatherRounds.Applies(key)) return;
             if (Fixed(key)) ShapePoint(key.SkyPin, ref __result);
@@ -197,7 +227,7 @@ namespace DawnVisualPack
             var m = __instance;
             if (!m.IsManualOverride || !m.targetsReady || m.Field == null) return;
             var k = m.Field.Key;
-            if (Fixed(k)) m.targetConditions = Coverage(k.SkyPin);
+            if (Fixed(k)) m.targetConditions = NativePin(k.SkyPin);
             else if (k.Sets == Eye) m.targetConditions = 0.97f;
             else if (k.Sets == Fog) m.targetConditions = 0.33f;
             else if (k.Sets == Wave) m.targetConditions = 0.42f;

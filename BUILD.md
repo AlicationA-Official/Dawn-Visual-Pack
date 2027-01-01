@@ -1,10 +1,10 @@
-# 从源码构建拂晓 0.2.0
+# 从源码构建拂晓 0.3.0
 
 ## 快速构建主插件
 
 在 Windows x64 上准备 PowerShell 7.2 或更新版本、.NET 11 SDK，以及已装 BepInEx 5 和 Configuration Manager 的《核选项》0.35。测试用 SDK 为 `11.0.100-rc.1.26425.128`。脚本使用游戏的 Managed 程序集和 BepInEx 自带的 Mono.Cecil，不会修改游戏目录。
 
-1. 从 **0.2.0 早期测试版**轻量包、升级包或完整包中取出 `BepInEx/plugins/DawnVisualPack/DawnVisualPack.dll`，放在源码根目录的 `inputs/DawnVisualPack.dll`。原始 DLL 的 SHA-256 应为 `F06E5BD6DACB9ECEB1265CB254DA446904112F83D3DE04DDC526CECC5E981273`。
+1. 从 **0.3.0 早期测试版**轻量包、升级包或完整包中取出 `BepInEx/plugins/DawnVisualPack/DawnVisualPack.dll`，放在源码根目录的 `inputs/DawnVisualPack.dll`。原始 DLL 的 SHA-256 应为 `9689A5AC4E8E12DC4DC9E667A327324FC83AD6736452FF19AC39A156047ED9E4`。
 2. 确认游戏中有 `BepInEx/plugins/ConfigurationManager/ConfigurationManager.dll`。
 3. 在源码根目录打开 PowerShell，运行以下命令。提示时输入含有 NuclearOption.exe 的实际目录。
 
@@ -20,6 +20,8 @@ $game = Read-Host '游戏根目录'
 | `build/dawn-share/stage/BepInEx/plugins/DawnVisualPack/` | 新主插件，可单独用于轻量版 |
 | `build/dawn-share/stage/BepInEx/patchers/` | 配套预加载器，使用已有完整渲染扩展时与主插件一起更新 |
 | `reports/player-share/f1-config-probe.txt` | 检测结果，结尾应有 `failures=0` |
+
+源码中的构建脚本默认将 Unity 渲染图记录的调用文件路径映射到 `/_/DawnVisualPack`，避免写入开发者本地目录。若需对照已有构建，可用 `-SourceRoot` 指定该次构建记录的源码根目录。不同的路径、编译器或依赖可能产生不同的 DLL 哈希。输入校验针对原始发行包中的文件。
 
 ## 修改核心、机库和着色器
 
@@ -46,7 +48,7 @@ $game = Read-Host '游戏根目录'
 
 脚本生成 `build/cloudmotion/DawnCloudMotion.dll` 并运行 WARP 离线测试。维护者使用的本地工具布局另支持 `-ToolsRoot`，包含 MSVC 14.44.35207 与 Windows SDK 10.0.26100.0。
 
-如需重新打包，将已有完整包解压到 `inputs/runtime/`，保留其目录结构。先完成主插件与 DX12 插件的构建，再运行以下命令。省略 `-SevenZip` 可改用 ZIP。
+如需重新打包，将已有完整包解压到 `inputs/runtime/`，保留其目录结构。先完成主插件与 DX12 插件的构建，再运行以下命令。请使用 64 位 7-Zip。省略 `-SevenZip` 可改用 ZIP。
 
 ```powershell
 $sevenZip = (Get-Command 7z.exe).Source

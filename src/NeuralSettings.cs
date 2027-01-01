@@ -90,7 +90,7 @@ namespace DawnVisualPack
         {
             bool render = (Effective & NeuralCheck.NR) != 0;
             bool generate = (Effective & NeuralCheck.FG) != 0;
-            return $@"; 拂晓美化包 0.2.0 / OptiScaler F5 v0.1.42
+            return $@"; Dawn Visual Pack 0.3.0 / OptiScaler F5 v0.1.42
 ; features={Effective} quality={(int)EffectiveQuality} cockpit={Cockpit.Value} pauseNight={PauseNight.Value}
 [Upscalers]
 Dx12Upscaler=dlss

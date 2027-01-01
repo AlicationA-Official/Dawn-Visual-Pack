@@ -172,7 +172,7 @@ namespace DawnVisualPack
             internal float x, z, radius;
             internal bool regional;
         }
-        readonly Opening[] gaps = new Opening[4];
+        readonly Opening[] gaps = new Opening[8];
         int gapCount;
         bool loggedGaps;
         void ClearStructures() { gapCount = 0; loggedGaps = false; }
@@ -184,7 +184,7 @@ namespace DawnVisualPack
         void UpdateStructures(WeatherManager manager, WeatherKey key)
         {
             gapCount = 0;
-            if (!manager.IsManualOverride)
+            if (!manager.IsManualOverride || WeatherProfiles.Fixed(key))
             {
                 RegionalOpenings(manager.Field, key);
                 return;

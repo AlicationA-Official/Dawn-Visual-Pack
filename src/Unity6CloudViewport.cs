@@ -149,6 +149,9 @@ namespace DawnVisualPack
             try
             {
                 var view = context.Get<UniversalCameraData>();
+                // Both dimensions are recorded synchronously inside StartGraph's view.
+                if (ReferenceEquals(view,owner.depthView) && owner.inputGrid == original)
+                    return owner.outputGrid;
                 bool main = view.renderType == CameraRenderType.Base && MainCameraView.Matches(view.camera);
                 int spacing = Spacing(original, mode, main);
                 if (main && owner.lastMain != (original, spacing))

@@ -125,7 +125,8 @@ namespace DawnVisualPack
                 var round = new WeatherRounds(key, manager.Field.Time);
                 target = round.Sky(min, max);
                 if (lastRound != round.Index || lastKey?.Seed != key.Seed)
-                    log.LogInfo($"自动天气第 {round.Index + 1} 轮，任务时间 {round.Start}～{round.End} 秒，本轮 {round.End - round.Start} 秒。");
+                    log.LogInfo(round.Locked ? "原版天气随机性为 0%，保持任务天气。" :
+                        $"自动天气第 {round.Index + 1} 轮，任务时间 {round.Start}～{round.End} 秒，本轮 {round.End - round.Start} 秒。");
                 lastRound = round.Index;
             }
             else

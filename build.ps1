@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$GameRoot,
     [string]$Baseline = (Join-Path $PSScriptRoot 'inputs\DawnVisualPack.dll'),
     [string]$UiPlusZip,
+    [string]$SourceRoot = '/_/DawnVisualPack',
     [string]$DotnetRoot = (Split-Path (Get-Command dotnet.exe).Source)
 )
 $GameRoot = (Resolve-Path -LiteralPath $GameRoot -ErrorAction Stop).Path
@@ -17,7 +18,7 @@ $pluginOut = Join-Path $build 'plugins\DawnVisualPack.dll'
 $stage = Join-Path $build 'stage'
 $release = Join-Path $root 'release'
 $reports = Join-Path $root 'reports\player-share'
-$releaseVersion = '0.2.0'
+$releaseVersion = '0.3.0'
 $env:BSV_GAME = $GameRoot
 $env:BSV_PAYLOADS = Join-Path $build 'core'
 New-Item -ItemType Directory -Force -Path $build, (Join-Path $build 'core'), (Join-Path $build 'plugins'), $stage, $release, $reports | Out-Null
@@ -25,12 +26,12 @@ New-Item -ItemType Directory -Force -Path $build, (Join-Path $build 'core'), (Jo
 function Fail($m) { throw "BUILD FAILED: $m" }
 function Sha($p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToUpperInvariant() }
 
-$displayName = '拂晓美化包'
+$displayName = 'Dawn Visual Pack'
 
 # ---- 1. baseline identity must be exactly the audited file -----------------
 $Baseline = (Resolve-Path -LiteralPath $Baseline).Path
 $baseSha = Sha $Baseline
-$seed = $baseSha -eq 'F06E5BD6DACB9ECEB1265CB254DA446904112F83D3DE04DDC526CECC5E981273'
+$seed = $baseSha -eq '9689A5AC4E8E12DC4DC9E667A327324FC83AD6736452FF19AC39A156047ED9E4'
 $usePriorCore = $baseSha -eq '349C71983CCB0E926F77365D31B5114C44E6CC0E7A0A68F87EFB6A2643D7F85B'
 if (!$seed -and !$usePriorCore -and $baseSha -ne 'CD3B855C5EB427CEB544B55E4A3AB3D68649F51717057D7499A5394B8BE5F650') {
     Fail "Unknown baseline SHA-256: $baseSha"
@@ -55,6 +56,15 @@ New-Item -ItemType Directory -Force -Path $toolBin | Out-Null
 Copy-Item -LiteralPath (Join-Path $GameRoot 'BepInEx\core\Mono.Cecil.dll') -Destination (Join-Path $toolBin 'Mono.Cecil.dll') -Force
 $toolOut = Join-Path $toolBin 'SubsetTool.dll'
 $refArgs = @(Get-ChildItem $refDir -Filter *.dll | ForEach-Object { "-r:$($_.FullName)" })
+# Put long file lists in Roslyn response files so a deep checkout or game
+# directory cannot overflow the Windows command line.
+function Write-CompilerInputs([string]$Name, [string[]]$Items) {
+    $file = Join-Path $build "$Name.rsp"
+    $lines = foreach ($item in $Items) { '"' + $item + '"' }
+    [IO.File]::WriteAllLines($file, [string[]]$lines, [Text.UTF8Encoding]::new($true))
+    return "@$file"
+}
+$refArgs = @(Write-CompilerInputs 'framework' $refArgs)
 & dotnet @($csc, '-nologo', '-nostdlib+', '-target:exe', '-langversion:latest', '-optimize+', "-out:$toolOut") @refArgs `
     "-r:$(Join-Path $toolBin 'Mono.Cecil.dll')" (Join-Path $root 'tools\SubsetTool.cs') (Join-Path $root 'tools\RainAtmosphereEdits.cs') (Join-Path $root 'tools\HangarEdits.cs') (Join-Path $root 'tools\Unity6Edits.cs') (Join-Path $root 'tools\OceanShader.cs')
 if ($LASTEXITCODE -ne 0) { Fail 'SubsetTool compile failed' }
@@ -65,7 +75,8 @@ Set-Content -LiteralPath (Join-Path $toolBin 'SubsetTool.runtimeconfig.json') -V
 $adapter = Join-Path $build 'core\DawnVisualPack.Unity6.dll'
 $managed = Join-Path $GameRoot 'NuclearOption_Data\Managed'
 $unityRefs = @(Get-ChildItem $managed -Filter *.dll | ForEach-Object { "-r:$($_.FullName)" })
-& dotnet @($csc, '-nologo', '-nostdlib+', '-target:library', '-langversion:latest', '-optimize+', '-deterministic+', "-out:$adapter") @unityRefs (Join-Path $root 'unity6\Adapter.cs') (Join-Path $root 'unity6\Sunlight.cs')
+$unityRefs = @(Write-CompilerInputs 'unity' $unityRefs)
+& dotnet @($csc, '-nologo', '-nostdlib+', '-target:library', '-langversion:latest', '-optimize+', '-deterministic+', "-pathmap:$root=$SourceRoot", "-out:$adapter") @unityRefs (Join-Path $root 'unity6\Adapter.cs') (Join-Path $root 'unity6\Sunlight.cs') (Join-Path $root 'unity6\VisualWork.cs')
 if ($LASTEXITCODE -ne 0) { Fail 'Unity 6 adapter compile failed' }
 & dotnet $toolOut external $adapter
 if ($LASTEXITCODE -ne 0) { Fail 'Unity 6 adapter external API resolution failed' }
@@ -208,7 +219,8 @@ foreach ($item in (Get-ChildItem -LiteralPath $notices -Recurse -File | Sort-Obj
     $resources += "-resource:$($item.FullName),DawnNeural.Notices.$resourceName,public"
 }
 $resources += "-resource:$root\neural\OptiScaler-F5-061.patch,DawnNeural.Notices.OptiScaler-F5-061.patch,public"
-& dotnet @($csc, '-nologo', '-nostdlib+', '-target:library', '-langversion:latest', '-optimize+', '-deterministic+', '-codepage:65001', "-out:$pluginOut") @flavour @refs @resources @sources
+$pluginInputs = Write-CompilerInputs 'plugin' ($refs + $resources + $sources)
+& dotnet @($csc, '-nologo', '-nostdlib+', '-target:library', '-langversion:latest', '-optimize+', '-deterministic+', '-codepage:65001', "-pathmap:$root=$SourceRoot", "-out:$pluginOut") @flavour $pluginInputs
 if ($LASTEXITCODE -ne 0) { Fail 'plugin compile failed' }
 & dotnet $toolOut external $pluginOut | Tee-Object -FilePath (Join-Path $reports 'verify-unity6-plugin.txt')
 if ($LASTEXITCODE -ne 0) { Fail 'plugin external API resolution failed' }
@@ -253,7 +265,7 @@ if ($LASTEXITCODE -ne 0 -or $gridKeyCalls.Count -ne 3 -or
     @($gridKeyCalls | Where-Object { $_ -notmatch 'TerrainGridShortcut::(Pressed|UpdateCapture) -> BepInEx\.IInputSystem::GetKeyDown$' }).Count) {
     Fail 'only the user-bound terrain-grid shortcut may listen for a key'
 }
-Write-Host 'assert ok: own GUID, Chinese display name, incompatibility, camera and night-vision gain patches'
+Write-Host 'assert ok: own GUID, English display name, incompatibility, camera and night-vision gain patches'
 
 # ---- 6. stage install layout ---------------------------------------------
 $pkg = Join-Path $stage 'BepInEx\plugins\DawnVisualPack'
